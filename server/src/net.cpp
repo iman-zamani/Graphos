@@ -346,6 +346,7 @@ void Server::runSession(std::shared_ptr<Session> s) {
         std::lock_guard<std::mutex> l(m_mutex);
         if (m_session) m_session->close();  // newest phone wins
         m_session = s;
+        ++m_sessionGen;
     }
 
     auto lastRx = Clock::now();
@@ -363,8 +364,20 @@ void Server::runSession(std::shared_ptr<Session> s) {
 
     s->close();
     writer.join();
-    std::lock_guard<std::mutex> l(m_mutex);
-    if (m_session == s) m_session.reset();
+    uint64_t gen = 0;
+    {
+        std::lock_guard<std::mutex> l(m_mutex);
+        if (m_session != s) return;  // replaced by a newer connection: it owns the drawing now
+        m_session.reset();
+        gen = m_sessionGen;
+    }
+    // The phone is gone: remove its drawing. Wait a moment first so a short Wi-Fi drop
+    // (the phone reconnects and re-sends its drawing) doesn't make the screen flash.
+    std::thread([this, gen] {
+        std::this_thread::sleep_for(std::chrono::seconds(3));
+        std::lock_guard<std::mutex> l(m_mutex);
+        if (!m_session && m_sessionGen == gen) m_events.push_back({DrawEvent::Clear});
+    }).detach();
 }
 
 void Server::handleLine(Session& s, const std::string& line) {
@@ -404,6 +417,9 @@ void Server::handleLine(Session& s, const std::string& line) {
         int v = 0;
         in >> v;
         s.wantsPreview = v != 0;
+    } else if (cmd == "BYE") {  // the phone disconnected on purpose: clear right away
+        push({DrawEvent::Clear});
+        s.close();
     } else if (cmd == "PING") {
         s.sendText("PONG\n");
     } else if (cmd.size() == 2 && cmd[0] == 'M') {

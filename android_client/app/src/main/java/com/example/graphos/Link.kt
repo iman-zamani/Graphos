@@ -79,7 +79,7 @@ object Link {
     fun connect(context: Context, target: Computer) = connect(Prefs(context), target)
 
     fun connect(prefs: LinkIdentity, target: Computer) {
-        disconnect()
+        stop(sayBye = false)
         preview = prefs.previewOn
         computer = target
         outbox = Channel(Channel.UNLIMITED)
@@ -87,12 +87,26 @@ object Link {
         job = scope.launch { run(prefs, target, box) }
     }
 
-    fun disconnect() {
-        job?.cancel()
+    /** Leave: tells the computer (which then clears the drawing) and closes the connection. */
+    fun disconnect() = stop(sayBye = true)
+
+    private fun stop(sayBye: Boolean) {
+        val old = job
         job = null
         computer = null
         _frame.value = null
         _state.value = State.Idle
+        if (old == null) return
+        if (sayBye && old.isActive) {
+            outbox.trySend("BYE")
+            scope.launch {  // give the writer a moment to send it
+                delay(300)
+                old.cancel()
+                if (job == null) _state.value = State.Idle
+            }
+        } else {
+            old.cancel()
+        }
     }
 
     /** Clears a Failed state once the UI has shown it. */

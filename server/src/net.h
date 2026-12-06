@@ -17,6 +17,7 @@
 //     MB <0|1|2> <0|1>               left/right/middle button up/down
 //     MW dx dy                       scroll by pixels (+dy: content moves down)
 //     PING
+//     BYE                            leaving: the drawing is cleared (also 3 s after a dropped link)
 //   desktop -> phone
 //     WAIT                           waiting for the user to approve this phone on the desktop
 //     OK <token> <screenW> <screenH> <computer name>
@@ -87,6 +88,7 @@ private:
 
     mutable std::mutex m_mutex;
     std::shared_ptr<Session> m_session;
+    uint64_t m_sessionGen = 0;
     std::shared_ptr<Pending> m_pending;
     bool m_pendingNotify = false;
     std::vector<DrawEvent> m_events;
