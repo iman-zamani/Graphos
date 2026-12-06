@@ -187,11 +187,11 @@ jobs:
           rm -f "$RUNNER_TEMP/release.jks"
           APKSIGNER="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/apksigner"
           "$APKSIGNER" verify --print-certs "$APK"
-          cp "$APK" "../Graphos-android-${VERSION_NAME}.apk"
+          cp "$APK" ../Graphos-android.apk  # fixed name: README links to releases/latest/download/Graphos-android.apk
       - uses: actions/upload-artifact@v4
         with:
           name: android
-          path: Graphos-android-*.apk
+          path: Graphos-android.apk
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
