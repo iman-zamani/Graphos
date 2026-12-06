@@ -1,7 +1,7 @@
 name: Build
 
 # Builds the desktop app (Linux x64, Windows x64 installer, macOS Apple Silicon + Intel DMGs)
-# and the Android app on every push / PR. Pushing a tag like v2.0.0 also publishes a Release.
+# and the Android app on every push / PR. Pushing a tag like v1.0.0 also publishes a Release.
 on:
   push:
     branches: [main]
