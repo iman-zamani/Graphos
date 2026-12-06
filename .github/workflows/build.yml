@@ -1,0 +1,164 @@
+name: Build
+
+# Builds the desktop server (Linux x64, Windows x64, macOS arm64 + x64) and the Android app
+# on every push / PR.
+# Pushing a tag like v1.0.0 also publishes everything as a GitHub Release.
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  SFML_VERSION: 2.6.2
+
+jobs:
+  server-linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install SFML
+        run: sudo apt-get update && sudo apt-get install -y libsfml-dev libx11-dev libxext-dev
+      - name: Build
+        working-directory: server
+        run: |
+          g++ -std=c++17 -O2 -o Graphos main.cpp \
+            -lsfml-network -lsfml-graphics -lsfml-window -lsfml-system -lX11 -lXext -lpthread
+      - name: Package
+        # tar keeps the executable bit (a plain artifact zip would lose it)
+        run: tar -czf Graphos-server-linux-x64.tar.gz -C server Graphos
+      - uses: actions/upload-artifact@v4
+        with:
+          name: server-linux
+          path: Graphos-server-linux-x64.tar.gz
+
+  server-windows:
+    # Cross-compiled with MinGW into ONE static .exe: no DLLs to ship next to it.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install MinGW
+        run: sudo apt-get update && sudo apt-get install -y g++-mingw-w64-x86-64-posix
+      - name: Download SFML for MinGW
+        run: |
+          curl -fsSL -o sfml.zip \
+            "https://github.com/SFML/SFML/releases/download/${SFML_VERSION}/SFML-${SFML_VERSION}-windows-gcc-13.1.0-mingw-64-bit.zip"
+          unzip -q sfml.zip
+          mv "SFML-${SFML_VERSION}" sfml
+      - name: Build
+        run: |
+          x86_64-w64-mingw32-g++-posix -std=c++17 -O2 -DSFML_STATIC \
+            -I sfml/include server/main.cpp -o Graphos.exe -L sfml/lib \
+            -lsfml-graphics-s -lsfml-window-s -lsfml-network-s -lsfml-system-s \
+            -lopengl32 -lfreetype -lwinmm -lgdi32 -lws2_32 -static -s
+      - name: Check it only needs DLLs that ship with Windows
+        run: x86_64-w64-mingw32-objdump -p Graphos.exe | grep "DLL Name"
+      - name: Package
+        run: zip Graphos-server-windows-x64.zip Graphos.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: server-windows
+          path: Graphos-server-windows-x64.zip
+
+  server-macos:
+    strategy:
+      matrix:
+        include:
+          - runner: macos-latest     # Apple Silicon
+            arch: arm64
+          - runner: macos-15-intel   # Intel Macs
+            arch: x64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install SFML 2 and dylibbundler
+        run: brew install sfml@2 dylibbundler
+      - name: Build
+        working-directory: server
+        run: |
+          SFML="$(brew --prefix sfml@2)"
+          clang++ -std=c++17 -O2 main.cpp Transparent.mm -o Graphos \
+            -I"$SFML/include" -L"$SFML/lib" \
+            -lsfml-graphics -lsfml-window -lsfml-system -lsfml-network \
+            -framework Cocoa
+      - name: Bundle the SFML libraries next to the binary
+        working-directory: server
+        run: |
+          mkdir -p dist/libs
+          cp Graphos dist/
+          dylibbundler -od -b -x dist/Graphos -d dist/libs -p @executable_path/libs/ \
+            -s "$(brew --prefix sfml@2)/lib"
+          # Binaries modified after linking must be re-signed (ad-hoc) to run on Apple Silicon.
+          codesign --force -s - dist/libs/*.dylib dist/Graphos
+          otool -L dist/Graphos
+      - name: Package
+        run: tar -czf Graphos-server-macos-${{ matrix.arch }}.tar.gz -C server/dist .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: server-macos-${{ matrix.arch }}
+          path: Graphos-server-macos-${{ matrix.arch }}.tar.gz
+
+  android:
+    runs-on: ubuntu-24.04
+    env:
+      # Secrets can't be used in `if:` directly, so they are exposed as env vars and checked in bash.
+      KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+      SIGNING_STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+      SIGNING_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+      SIGNING_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+      VERSION_CODE: ${{ github.run_number }}
+    defaults:
+      run:
+        working-directory: android_client
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+      - name: Work out version name
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            echo "VERSION_NAME=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
+          else
+            echo "VERSION_NAME=dev-${GITHUB_RUN_NUMBER}" >> "$GITHUB_ENV"
+          fi
+      - name: Build signed release APK (or debug APK if no signing secrets)
+        run: |
+          chmod +x gradlew
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release.jks"
+            export SIGNING_STORE_FILE="$RUNNER_TEMP/release.jks"
+            ./gradlew --no-daemon assembleRelease
+            APK=app/build/outputs/apk/release/app-release.apk
+          else
+            echo "::warning::No ANDROID_KEYSTORE_BASE64 secret (normal for PRs from forks): building a debug APK instead."
+            ./gradlew --no-daemon assembleDebug
+            APK=app/build/outputs/apk/debug/app-debug.apk
+          fi
+          rm -f "$RUNNER_TEMP/release.jks"
+          APKSIGNER="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/apksigner"
+          "$APKSIGNER" verify --print-certs "$APK"
+          cp "$APK" "../Graphos-android-${VERSION_NAME}.apk"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android
+          path: Graphos-android-*.apk
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [server-linux, server-windows, server-macos, android]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true
