@@ -1,213 +1,163 @@
 package com.example.graphos
 
-
-import android.graphics.Bitmap
+import android.content.Context
+import android.net.wifi.WifiManager
 import android.os.Bundle
-import androidx.appcompat.app.AppCompatActivity
 import android.widget.TextView
-import kotlinx.coroutines.*
-import java.io.OutputStream
-import java.net.*
+import androidx.appcompat.app.AppCompatActivity
 import com.example.graphos.databinding.ActivityMainBinding
-import java.security.MessageDigest
-import android.util.Base64
-import java.io.ByteArrayOutputStream
+import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
+import java.io.BufferedOutputStream
+import java.io.IOException
+import java.io.OutputStream
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.net.SocketTimeoutException
+import java.util.Locale
 
-class MainActivity : AppCompatActivity(), DrawingView.DrawingChangeListener {
-    private lateinit var coordinatesTextView: TextView
-    private val coroutineScope = CoroutineScope(Dispatchers.IO)
-    private var serverIp: String? = null
-    private val listenPort = 5555
-    private val expectedResponse = "Hello from Graphos Desktop app"
-    private val message = "Hello from Graphos android app"
-    private var paired = false
-
+/**
+ * Streams pen events to the desktop over ONE persistent TCP connection, one short text line per
+ * event (see server/main.cpp for the protocol). A stroke point is ~16 bytes instead of a
+ * multi-megabyte full-screen PNG every 100 ms.
+ */
+class MainActivity : AppCompatActivity(), DrawingView.StrokeListener {
     private lateinit var binding: ActivityMainBinding
-    private var previousBitmapHash: String? = null
+    private lateinit var coordinatesTextView: TextView
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val outbox = Channel<String>(Channel.UNLIMITED)
+
+    @Volatile private var serverIp: String? = null
+
+    private val listenPort = 5555
+    private val serverPort = 5000
+    private val expectedResponse = "Hello from Graphos Desktop app"
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // Initialize View Binding
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
 
         coordinatesTextView = binding.coordinatesTextView
         coordinatesTextView.text = "Pairing..."
 
-        // Set the DrawingChangeListener
-        binding.drawingView.setDrawingChangeListener(this)
+        binding.drawingView.strokeListener = this
+        binding.clearButton.setOnClickListener { binding.drawingView.clear() }
 
-        // Clear button action
-        binding.clearButton.setOnClickListener {
-            binding.drawingView.clear()
-        }
-
-        // Start server discovery
-        discoverServer()
-
-        startPeriodicSending()
+        scope.launch { discoverServer() }
+        scope.launch { senderLoop() }
     }
 
-    private fun startPeriodicSending() {
-        coroutineScope.launch {
-            while (isActive) {
-                if (paired) {
-                    sendDrawing()
+    override fun onDestroy() {
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    // ---- DrawingView.StrokeListener (UI thread): just enqueue, never touch the network here ----
+
+    // Locale.US: the server expects '.' decimals and ASCII digits (not "0,5" or Persian digits).
+    private fun point(cmd: Char, x: Float, y: Float) =
+        String.format(Locale.US, "%c %.4f %.4f", cmd, x, y)
+
+    override fun onPenDown(x: Float, y: Float) { outbox.trySend(point('D', x, y)) }
+    override fun onPenMove(x: Float, y: Float) { outbox.trySend(point('M', x, y)) }
+    override fun onPenUp() { outbox.trySend("U") }
+    override fun onClear() { outbox.trySend("C") }
+
+    // ---- networking (background) ----
+
+    /** Listens for the desktop's UDP broadcast. Keeps listening so a changed IP is picked up. */
+    private suspend fun discoverServer() {
+        val wifi = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+        val lock = wifi.createMulticastLock("graphos").apply { setReferenceCounted(false); acquire() }
+        try {
+            DatagramSocket(null).use { socket ->
+                socket.reuseAddress = true
+                socket.bind(InetSocketAddress(listenPort))
+                socket.soTimeout = 1000
+                val buf = ByteArray(1024)
+                while (currentCoroutineContext().isActive) {
+                    val packet = DatagramPacket(buf, buf.size)
+                    try {
+                        socket.receive(packet)
+                    } catch (e: SocketTimeoutException) {
+                        continue
+                    }
+                    val msg = String(packet.data, 0, packet.length).trim()
+                    val ip = packet.address.hostAddress
+                    if (msg == expectedResponse && ip != serverIp) {
+                        serverIp = ip
+                        updateUI("Paired with $ip")
+                        outbox.trySend("U") // harmless no-op that makes the sender connect now
+                    }
                 }
-                delay(100)  // Wait 100 milliseconds
+            }
+        } catch (e: IOException) {
+            updateUI("Discovery failed: ${e.message}")
+        } finally {
+            lock.release()
+        }
+    }
+
+    /**
+     * The only coroutine that touches the TCP socket, so events always arrive in order.
+     * It waits for one event, then drains everything else queued and sends it in a single write.
+     */
+    private suspend fun senderLoop() {
+        val history = ArrayList<String>() // everything since the last clear; replayed after a reconnect
+        val batch = StringBuilder()
+        var socket: Socket? = null
+        var out: OutputStream? = null
+        var connectedIp: String? = null
+
+        while (currentCoroutineContext().isActive) {
+            batch.setLength(0)
+            var cmd = outbox.receive()
+            while (true) {
+                when {
+                    cmd == "C" -> history.clear()
+                    cmd == "U" && history.lastOrNull() == "U" -> {} // don't pile up retry no-ops
+                    else -> history.add(cmd)
+                }
+                batch.append(cmd).append('\n')
+                cmd = outbox.tryReceive().getOrNull() ?: break
+            }
+
+            val ip = serverIp ?: continue // not paired yet; history will be replayed on connect
+
+            try {
+                if (socket == null || ip != connectedIp) {
+                    try { socket?.close() } catch (_: IOException) {}
+                    val s = Socket()
+                    s.tcpNoDelay = true // don't let Nagle hold back small packets
+                    s.connect(InetSocketAddress(ip, serverPort), 3000)
+                    socket = s
+                    out = BufferedOutputStream(s.getOutputStream())
+                    connectedIp = ip
+                    // Re-sync the desktop with the full drawing (includes this batch).
+                    batch.setLength(0)
+                    batch.append("C\n")
+                    for (h in history) batch.append(h).append('\n')
+                    updateUI("Connected to $ip")
+                }
+                out!!.write(batch.toString().toByteArray(Charsets.US_ASCII))
+                out!!.flush()
+            } catch (e: IOException) {
+                updateUI("Connection lost, retrying...")
+                try { socket?.close() } catch (_: IOException) {}
+                socket = null
+                out = null
+                delay(500)
+                outbox.trySend("U") // retry soon even if the user isn't drawing
             }
         }
-    }
-    private fun discoverServer() {
-        coroutineScope.launch {
-            while(!paired){
-                try {
-                    // Listen for server broadcast
-                    DatagramSocket(listenPort).use { socket ->
-                        val receiveData = ByteArray(1024)
-                        val receivePacket = DatagramPacket(receiveData, receiveData.size)
-                        socket.receive(receivePacket)
-                        val response = String(receivePacket.data, 0, receivePacket.length).trim()
-
-                        if (response == expectedResponse) {
-                            serverIp = receivePacket.address.hostAddress
-                            updateUI("Paired successfully")
-                            paired = true
-                        }
-                    }
-                } catch (e: Exception) {
-                    updateUI("Failed to pair")
-                    e.printStackTrace()
-                }
-                serverIp?.let { ip ->
-                    sendToServer(message, ip)
-                }
-            }}
+        try { socket?.close() } catch (_: IOException) {}
     }
 
     private fun updateUI(text: String) {
-        runOnUiThread {
-            coordinatesTextView.text = text
-        }
-    }
-
-    override fun onDrawingChanged() {
-        if (!paired) {
-            return
-        }
-        coroutineScope.launch {
-            val bitmap = binding.drawingView.getBitmap()
-            val bitmapHash = hashBitmap(bitmap)
-            if (bitmapHash != previousBitmapHash) {
-                previousBitmapHash = bitmapHash
-                val bitmapBytes = bitmapToByteArray(bitmap)
-                serverIp?.let { ip ->
-                    sendBitmapToServer(bitmapBytes, ip)
-                }
-            }
-        }
-    }
-    private fun rotateBitmap(source: Bitmap): Bitmap {
-        val matrix = android.graphics.Matrix()
-        matrix.postRotate(90f) // Rotate the bitmap by 90 degrees
-        return Bitmap.createBitmap(source, 0, 0, source.width, source.height, matrix, true)
-    }
-
-    private fun sendDrawing() {
-        if (!paired) {
-            return
-        }
-        coroutineScope.launch {
-            val bitmap = binding.drawingView.getBitmap()
-
-            // Check if the bitmap is empty or blank
-            if (isBitmapEmpty(bitmap)) {
-                val emptyByteArray = ByteArray(0)
-                serverIp?.let { ip ->
-                    sendBitmapToServer(emptyByteArray, ip)
-                }
-                return@launch
-            }
-
-            val rotatedBitmap = rotateBitmap(bitmap)
-            val bitmapBytes = bitmapToByteArray(rotatedBitmap)
-            serverIp?.let { ip ->
-                sendBitmapToServer(bitmapBytes, ip)
-            }
-        }
-    }
-
-
-    private fun hashBitmap(bitmap: Bitmap): String {
-        val stream = ByteArrayOutputStream()
-        bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream)
-        val bytes = stream.toByteArray()
-        val md = MessageDigest.getInstance("MD5")
-        val digest = md.digest(bytes)
-        return Base64.encodeToString(digest, Base64.DEFAULT)
-    }
-
-    private fun sendBitmapToServer(bitmapBytes: ByteArray, ip: String) {
-        try {
-            Socket().use { socket ->
-                socket.connect(InetSocketAddress(ip, 5000), 5000)
-                val outputStream: OutputStream = socket.getOutputStream()
-
-                // Send the length of the bitmap first
-                val lengthBytes = bitmapBytes.size.toString().toByteArray()
-                outputStream.write(lengthBytes)
-                outputStream.write("\n".toByteArray()) // Add a newline as a separator
-
-                // Send the actual PNG image data
-                outputStream.write(bitmapBytes)
-
-                // Flush and close
-                outputStream.flush()
-            }
-        } catch (e: Exception) {
-            updateUI("Error: ${e.message}")
-            e.printStackTrace()
-        }
-    }
-
-    private fun bitmapToByteArray(bitmap: Bitmap): ByteArray {
-        val stream = ByteArrayOutputStream()
-        bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream) // Compress bitmap as PNG
-        return stream.toByteArray()
-    }
-
-
-    private fun sendToServer(value: String, ip: String) {
-        try {
-            Socket().use { socket ->
-                socket.connect(InetSocketAddress(ip, 5000), 5000)
-                val outputStream: OutputStream = socket.getOutputStream()
-                outputStream.write(value.toByteArray())
-                outputStream.flush()
-            }
-        } catch (e: Exception) {
-            updateUI("Error: ${e.message}")
-            e.printStackTrace()
-        }
-    }
-    private fun isBitmapEmpty(bitmap: Bitmap): Boolean {
-
-        if (bitmap.width == 0 || bitmap.height == 0) {
-            return true
-        }
-
-        val pixels = IntArray(bitmap.width * bitmap.height)
-        bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
-
-        // Check if all pixels are transparent
-        for (pixel in pixels) {
-            val alpha = pixel shr 24 and 0xff // Get the alpha channel
-            if (alpha != 0) {
-                return false
-            }
-        }
-
-        return true // all pixels are transparent
+        runOnUiThread { coordinatesTextView.text = text }
     }
 }
-

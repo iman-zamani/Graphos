@@ -1,419 +1,392 @@
 
-//linux: g++ -o Graphos main.cpp -lsfml-network -lsfml-system -lsfml-graphics -lsfml-window -lsfml-system -lX11 -lXext
+//linux: g++ -std=c++17 -o Graphos main.cpp -lsfml-network -lsfml-graphics -lsfml-window -lsfml-system -lX11 -lXext -lpthread
 /* os X: clang++ -std=c++17 main.cpp Transparent.mm \
   -I/opt/homebrew/opt/sfml@2/include \
   -L/opt/homebrew/opt/sfml@2/lib \
   -lsfml-graphics -lsfml-window -lsfml-system -lsfml-network \
   -framework Cocoa \
   -Wl,-rpath,/opt/homebrew/opt/sfml@2/lib  */
+/* windows (MinGW, single static .exe; see .github/workflows/build.yml):
+   g++ -std=c++17 -O2 -DSFML_STATIC -I SFML/include main.cpp -o Graphos.exe -L SFML/lib \
+     -lsfml-graphics-s -lsfml-window-s -lsfml-network-s -lsfml-system-s \
+     -lopengl32 -lfreetype -lwinmm -lgdi32 -lws2_32 -static */
 
+/*
+ * Protocol (one persistent TCP connection on port 5000, one command per line).
+ * Coordinates are normalised to 0..1 so phone and desktop resolutions don't matter.
+ *   D x y   pen down (start a new stroke)
+ *   M x y   pen moved (continue the stroke)
+ *   U       pen up
+ *   C       clear everything
+ * Any other line (e.g. the pairing hello) is ignored.
+ */
+
+#ifdef _WIN32
+    #define NOMINMAX // keep <windows.h> from defining min/max macros
+#endif
 #include <SFML/Graphics.hpp>
 #include <SFML/Network.hpp>
-#include <iostream>
-#include <cstring>
-#include <fstream>
-#include <thread>
-#include <chrono>
+#include <algorithm>
 #include <atomic>
-#include <mutex>
+#include <chrono>
+#include <cmath>
+#include <cstring>
+#include <iostream>
 #include <memory>
+#include <mutex>
+#include <sstream>
+#include <string>
+#include <thread>
+#include <vector>
 
 #define debug false
-void print(std::string  str){
-    if(debug){
-        std::cout<<str<<std::endl;
-    }
-    return ;
+static void print(const std::string& str) {
+    if (debug) std::cout << str << std::endl;
 }
 
-int windowSizeX ;
-int windowSizeY;
+static const float STROKE_WIDTH = 6.f; // in desktop pixels
 
-// atomic flag to control the broadcasting
-std::atomic<bool> keepBroadcasting(true);
+// ---------------------------------------------------------------------------
+// Events shared between the network threads and the GUI (main) thread
+// ---------------------------------------------------------------------------
+struct DrawEvent {
+    char type;   // 'D', 'M', 'U', 'C'
+    float x, y;  // normalised 0..1
+};
 
+static std::mutex eventMutex;
+static std::vector<DrawEvent> pendingEvents;
 
-std::shared_ptr<std::vector<char>> global_image_data = nullptr; 
-std::mutex image_data_mutex; 
-bool update;
-bool windowVisible;
-#if defined (SFML_SYSTEM_WINDOWS)
+static void pushEvent(const DrawEvent& e) {
+    std::lock_guard<std::mutex> lock(eventMutex);
+    pendingEvents.push_back(e);
+}
+
+// ---------------------------------------------------------------------------
+// Platform specific transparency
+//   Windows: layered window with a colour key -> every magenta pixel is see-through and click-through.
+//   Linux:   X Shape extension; the mask is updated incrementally with the same line segments we draw.
+//   macOS:   non-opaque NSWindow (Transparent.mm), cleared to transparent.
+// ---------------------------------------------------------------------------
+#if defined(SFML_SYSTEM_WINDOWS)
     #include <windows.h>
+    static const sf::Color CLEAR_COLOR(255, 0, 255);
 
-    bool setShape(HWND hWnd, const sf::Image& image)
-    {
-        const sf::Uint8* pixelData = image.getPixelsPtr();
-
-        HRGN hRegion = CreateRectRgn(0, 0, image.getSize().x, image.getSize().y);
-        bool transparentPixelFound = false;
-        unsigned int rectLeft = 0;
-        for (unsigned int y = 0; y < image.getSize().y; y++)
-        {
-            for (unsigned int x = 0; x < image.getSize().x; x++)
-            {
-                const bool isTransparentPixel = (pixelData[y * image.getSize().x * 4 + x * 4 + 3] == 0);
-                if (isTransparentPixel && !transparentPixelFound)
-                {
-                    transparentPixelFound = true;
-                    rectLeft = x;
-                }
-                else if (!isTransparentPixel && transparentPixelFound)
-                {
-                    HRGN hRegionPixel = CreateRectRgn(rectLeft, y, x, y+1);
-                    CombineRgn(hRegion, hRegion, hRegionPixel, RGN_XOR);
-                    DeleteObject(hRegionPixel);
-                    transparentPixelFound = false;
-                }
-            }
-            if (transparentPixelFound)
-            {
-                HRGN hRegionPixel = CreateRectRgn(rectLeft, y, image.getSize().x, y+1);
-                CombineRgn(hRegion, hRegion, hRegionPixel, RGN_XOR);
-                DeleteObject(hRegionPixel);
-                transparentPixelFound = false;
-            }
+    struct Overlay {
+        void init(sf::RenderWindow& window) {
+            HWND hwnd = window.getSystemHandle();
+            SetWindowLong(hwnd, GWL_EXSTYLE,
+                          GetWindowLong(hwnd, GWL_EXSTYLE) | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW);
+            SetLayeredWindowAttributes(hwnd, RGB(255, 0, 255), 0, LWA_COLORKEY);
+            raise(window);
         }
+        void raise(sf::RenderWindow& window) {
+            SetWindowPos(window.getSystemHandle(), HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+        }
+        void dot(float, float) {}
+        void segment(float, float, float, float) {}
+        void clear() {}
+        void commit() {}
+    };
 
-        SetWindowRgn(hWnd, hRegion, true);
-        DeleteObject(hRegion);
-        return true;
-    }
-
-    bool setTransparency(HWND hWnd, unsigned char alpha)
-    {
-        SetWindowLong(hWnd, GWL_EXSTYLE, GetWindowLong(hWnd, GWL_EXSTYLE) | WS_EX_LAYERED);
-        SetLayeredWindowAttributes(hWnd, 0, alpha, LWA_ALPHA);
-        return true;
-    }
-
-#elif defined (SFML_SYSTEM_LINUX)
+#elif defined(SFML_SYSTEM_LINUX)
     #include <X11/Xlib.h>
-    #include <X11/Xatom.h>
+    #include <X11/Xutil.h>
     #include <X11/extensions/shape.h>
+    #undef None // clashes with sf::Style::None
+    static const sf::Color CLEAR_COLOR = sf::Color::Black; // never visible: masked out
 
-    bool setShape(Window wnd, const sf::Image& image)
-    {
-        Display* display = XOpenDisplay(NULL);
-        int event_base, error_base;
-        if (!XShapeQueryExtension(display, &event_base, &error_base))
-        {
-            XCloseDisplay(display);
-            return false;
-        }
+    struct Overlay {
+        Display* display = nullptr;
+        ::Window wnd = 0;
+        Pixmap mask = 0;
+        GC gc = nullptr;
+        unsigned int w = 0, h = 0;
+        bool dirty = false;
 
-        const sf::Uint8* pixelData = image.getPixelsPtr();
-        Pixmap pixmap = XCreatePixmap(display, wnd, image.getSize().x, image.getSize().y, 1);
-        GC gc = XCreateGC(display, pixmap, 0, NULL);
-
-        XSetForeground(display, gc, 1);
-        XFillRectangle(display, pixmap, gc, 0, 0, image.getSize().x, image.getSize().y);
-
-        XSetForeground(display, gc, 0);
-        bool transparentPixelFound = false;
-        unsigned int rectLeft = 0;
-        for (unsigned int y = 0; y < image.getSize().y; y++)
-        {
-            for (unsigned int x = 0; x < image.getSize().x; x++)
-            {
-                const bool isTransparentPixel = (pixelData[y * image.getSize().x * 4 + x * 4 + 3] == 0);
-                if (isTransparentPixel && !transparentPixelFound)
-                {
-                    transparentPixelFound = true;
-                    rectLeft = x;
-                }
-                else if (!isTransparentPixel && transparentPixelFound)
-                {
-                    XFillRectangle(display, pixmap, gc, rectLeft, y, x - rectLeft, 1);
-                    transparentPixelFound = false;
-                }
+        void init(sf::RenderWindow& window) {
+            display = XOpenDisplay(nullptr);
+            wnd = window.getSystemHandle();
+            w = window.getSize().x;
+            h = window.getSize().y;
+            int ev, err;
+            if (!display || !XShapeQueryExtension(display, &ev, &err)) {
+                std::cerr << "X Shape extension not available; overlay will not be transparent.\n";
+                return;
             }
-            if (transparentPixelFound)
-            {
-                XFillRectangle(display, pixmap, gc, rectLeft, y, image.getSize().x - rectLeft, 1);
-                transparentPixelFound = false;
-            }
+            mask = XCreatePixmap(display, wnd, w, h, 1);
+            gc = XCreateGC(display, mask, 0, nullptr);
+            // Mask line is 1px thinner than what SFML draws so mask edges never show the background.
+            int lw = std::max(1, (int)STROKE_WIDTH - 1);
+            XSetLineAttributes(display, gc, lw, LineSolid, CapRound, JoinRound);
+            clear();
+            commit();
+            // Make the whole window click-through (empty input shape).
+            XShapeCombineRectangles(display, wnd, ShapeInput, 0, 0, nullptr, 0, ShapeSet, Unsorted);
+            raise(window);
         }
-
-        XShapeCombineMask(display, wnd, ShapeBounding, 0, 0, pixmap, ShapeSet);
-        XFreeGC(display, gc);
-        XFreePixmap(display, pixmap);
-        XFlush(display);
-        XCloseDisplay(display);
-        return true;
-    }
-
-    bool setTransparency(Window wnd, unsigned char alpha)
-    {
-        Display* display = XOpenDisplay(NULL);
-        unsigned long opacity = (0xffffffff / 0xff) * alpha;
-        Atom property = XInternAtom(display, "_NET_WM_WINDOW_OPACITY", false);
-        if (property != None)
-        {
-            XChangeProperty(display, wnd, property, XA_CARDINAL, 32, PropModeReplace, (unsigned char*)&opacity, 1);
+        void raise(sf::RenderWindow&) { // always on top
+            if (!display) return;
+            Atom wmState = XInternAtom(display, "_NET_WM_STATE", False);
+            Atom above = XInternAtom(display, "_NET_WM_STATE_ABOVE", False);
+            XEvent xe;
+            std::memset(&xe, 0, sizeof(xe));
+            xe.type = ClientMessage;
+            xe.xclient.window = wnd;
+            xe.xclient.message_type = wmState;
+            xe.xclient.format = 32;
+            xe.xclient.data.l[0] = 1;
+            xe.xclient.data.l[1] = above;
+            xe.xclient.data.l[3] = 1;
+            XSendEvent(display, DefaultRootWindow(display), False,
+                       SubstructureNotifyMask | SubstructureRedirectMask, &xe);
             XFlush(display);
-            XCloseDisplay(display);
-            return true;
         }
-        else
-        {
-            XCloseDisplay(display);
-            return false;
+        void dot(float x, float y) {
+            if (!gc) return;
+            int r = std::max(1, (int)STROKE_WIDTH / 2);
+            XSetForeground(display, gc, 1);
+            XFillArc(display, mask, gc, (int)x - r, (int)y - r, 2 * r, 2 * r, 0, 360 * 64);
+            dirty = true;
         }
-    }
+        void segment(float x0, float y0, float x1, float y1) {
+            if (!gc) return;
+            XSetForeground(display, gc, 1);
+            XDrawLine(display, mask, gc, (int)x0, (int)y0, (int)x1, (int)y1);
+            dirty = true;
+        }
+        void clear() {
+            if (!gc) return;
+            XSetForeground(display, gc, 0);
+            XFillRectangle(display, mask, gc, 0, 0, w, h);
+            dirty = true;
+        }
+        void commit() { // at most once per frame
+            if (!gc || !dirty) return;
+            XShapeCombineMask(display, wnd, ShapeBounding, 0, 0, mask, ShapeSet);
+            XFlush(display);
+            dirty = false;
+        }
+    };
 
-    #undef None
-#elif defined (SFML_SYSTEM_MACOS)
-    #include <objc/objc.h>
+#elif defined(SFML_SYSTEM_MACOS)
+    bool setShape(sf::WindowHandle handle, const sf::Image& image); // Transparent.mm
     #include <objc/message.h>
     #include <objc/runtime.h>
-    bool setShape(sf::WindowHandle handle, const sf::Image& image);
-    bool setTransparency(sf::WindowHandle handle, unsigned char alpha);
+    static const sf::Color CLEAR_COLOR = sf::Color::Transparent;
+
+    struct Overlay {
+        void init(sf::RenderWindow& window) {
+            setShape(window.getSystemHandle(), sf::Image());
+            id nsWindow = reinterpret_cast<id>(window.getSystemHandle());
+            ((void (*)(id, SEL, long))objc_msgSend)(nsWindow, sel_registerName("setLevel:"), 24);           // status level
+            ((void (*)(id, SEL, BOOL))objc_msgSend)(nsWindow, sel_registerName("setIgnoresMouseEvents:"), YES); // click-through
+        }
+        void raise(sf::RenderWindow&) {}
+        void dot(float, float) {}
+        void segment(float, float, float, float) {}
+        void clear() {}
+        void commit() {}
+    };
+
 #else
-    bool setShape(sf::WindowHandle handle, const sf::Image& image)
-    {
-        return false;
-    }
-
-    bool setTransparency(sf::WindowHandle handle, unsigned char alpha)
-    {
-        return false;
-    }
+    static const sf::Color CLEAR_COLOR = sf::Color::Transparent;
+    struct Overlay {
+        void init(sf::RenderWindow&) {}
+        void raise(sf::RenderWindow&) {}
+        void dot(float, float) {}
+        void segment(float, float, float, float) {}
+        void clear() {}
+        void commit() {}
+    };
 #endif
 
-void setWindowAlwaysOnTop(sf::RenderWindow& window) {
-#ifdef _WIN32
-    // Windows: Use SetWindowPos to make the window always on top
-    HWND hwnd = window.getSystemHandle();
-    SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
-#elif __APPLE__
-    // macOS: Use Objective-C runtime to set the NSWindow level to NSStatusWindowLevel
-    void* nsWindow = window.getSystemHandle();
-    id windowObj = reinterpret_cast<id>(nsWindow);
-    SEL setLevelSel = sel_registerName("setLevel:");
-    int NSStatusWindowLevel = 24;
-    ((void (*)(id, SEL, int))objc_msgSend)(windowObj, setLevelSel, NSStatusWindowLevel);
-#elif __linux__
-    // Linux: Use X11 to set the _NET_WM_STATE_ABOVE property
-    Display* display = XOpenDisplay(NULL);
-    if (display) {
-        Window xWindow = window.getSystemHandle();
-        Atom wmState = XInternAtom(display, "_NET_WM_STATE", False);
-        Atom wmStateAbove = XInternAtom(display, "_NET_WM_STATE_ABOVE", False);
-
-        XEvent xEvent;
-        memset(&xEvent, 0, sizeof(xEvent));
-        xEvent.type = ClientMessage;
-        xEvent.xclient.window = xWindow;
-        xEvent.xclient.message_type = wmState;
-        xEvent.xclient.format = 32;
-        xEvent.xclient.data.l[0] = 1;
-        xEvent.xclient.data.l[1] = wmStateAbove;
-        xEvent.xclient.data.l[2] = 0;
-        xEvent.xclient.data.l[3] = 1;
-
-        XSendEvent(display, DefaultRootWindow(display), False, SubstructureNotifyMask | SubstructureRedirectMask, &xEvent);
-        XFlush(display);
-        XCloseDisplay(display);
-    }
-#endif
+// ---------------------------------------------------------------------------
+// GUI: must run on the main thread (required by macOS/Cocoa).
+// Strokes are drawn incrementally into a RenderTexture, so the cost per frame
+// does not grow with the amount of ink on screen.
+// ---------------------------------------------------------------------------
+static void drawDot(sf::RenderTarget& rt, sf::Vector2f p) {
+    sf::CircleShape c(STROKE_WIDTH / 2.f, 16);
+    c.setOrigin(STROKE_WIDTH / 2.f, STROKE_WIDTH / 2.f);
+    c.setPosition(p);
+    c.setFillColor(sf::Color::White);
+    rt.draw(c);
 }
-void displayDrawing() {
+
+static void drawSegment(sf::RenderTarget& rt, sf::Vector2f a, sf::Vector2f b) {
+    sf::Vector2f d = b - a;
+    float len = std::sqrt(d.x * d.x + d.y * d.y);
+    if (len > 0.01f) {
+        sf::RectangleShape r(sf::Vector2f(len, STROKE_WIDTH));
+        r.setOrigin(0.f, STROKE_WIDTH / 2.f);
+        r.setPosition(a);
+        r.setRotation(std::atan2(d.y, d.x) * 180.f / 3.14159265f);
+        r.setFillColor(sf::Color::White);
+        rt.draw(r);
+    }
+    drawDot(rt, b); // round join
+}
+
+static void runOverlay() {
     sf::VideoMode desktop = sf::VideoMode::getDesktopMode();
-    windowSizeX = desktop.width;
-    windowSizeY = desktop.height;
-    sf::VideoMode defaultMode = sf::VideoMode(windowSizeX,windowSizeY);
-    sf::Image image;
-    // just for avoiding some bugs 
-    image.loadFromFile("default.png");
-    sf::RenderWindow window(sf::VideoMode(image.getSize().x, image.getSize().y, 32), "Graphos", sf::Style::None);
-    window.setPosition(sf::Vector2i((sf::VideoMode::getDesktopMode().width - image.getSize().x) / 2,
-                                    (sf::VideoMode::getDesktopMode().height - image.getSize().y) / 2));
-    window.setFramerateLimit(60);
-    
-    sf::Texture texture;
-    sf::Sprite sprite;
-    // Main loop for UI
+    sf::RenderWindow window(sf::VideoMode(desktop.width, desktop.height), "Graphos", sf::Style::None);
+    window.setPosition(sf::Vector2i(0, 0));
+    window.setVerticalSyncEnabled(true);
+
+    const sf::Vector2u size = window.getSize();
+    sf::RenderTexture canvas;
+    if (!canvas.create(size.x, size.y)) {
+        std::cerr << "Could not create render texture\n";
+        return;
+    }
+    canvas.clear(sf::Color::Transparent);
+    canvas.display();
+    sf::Sprite canvasSprite(canvas.getTexture());
+
+    Overlay overlay;
+    overlay.init(window);
+
+    bool hasInk = false;
+    bool visible = true;
+    bool penDown = false;
+    sf::Vector2f last;
+    std::vector<DrawEvent> events;
+
     while (window.isOpen()) {
-        sf::Event event;
-        while (window.pollEvent(event)) {
-            if (event.type == sf::Event::Closed) {
-                window.close();
-            }
+        sf::Event ev;
+        while (window.pollEvent(ev)) {
+            if (ev.type == sf::Event::Closed) window.close();
         }
+
         {
-            std::lock_guard<std::mutex> lock(image_data_mutex);
-            if (update){
-                update = false;
-                const char * data = global_image_data->data();
-                std::size_t size = global_image_data->size(); 
-                if (!image.loadFromMemory(data, size)) {
-                    std::cerr << "Error: Could not load image from memory.\n";
-                    return;
-                }
-                if (!texture.loadFromImage(image)) {
-                    std::cerr << "Error: Could not load texture from image.\n";
-                    return;
-                }
-                sprite.setTexture(texture);
-
-                // Resize the sprite to fit the window
-                sf::Vector2u windowSize(windowSizeX,windowSizeY);
-                sf::Vector2u imageSize = texture.getSize();
-                float scaleX = static_cast<float>(windowSizeX) / imageSize.x;
-                float scaleY = static_cast<float>(windowSizeY) / imageSize.y;
-                sprite.setScale(scaleX, scaleY);
-                setShape(window.getSystemHandle(), image);
-                window.setSize(sf::Vector2u(image.getSize().x, image.getSize().y));
-                // make the window to be always in top
-                setWindowAlwaysOnTop(window);
-                
-            }   
-            window.setVisible(windowVisible);         
-           
+            std::lock_guard<std::mutex> lock(eventMutex);
+            events.swap(pendingEvents);
         }
-        
-        window.clear(sf::Color::Transparent);
-        window.draw(sprite);
-        window.display();
-        
+
+        bool canvasChanged = false;
+        for (const DrawEvent& e : events) {
+            sf::Vector2f p(e.x * size.x, e.y * size.y);
+            switch (e.type) {
+                case 'D':
+                    drawDot(canvas, p);
+                    overlay.dot(p.x, p.y);
+                    last = p;
+                    penDown = true;
+                    hasInk = canvasChanged = true;
+                    break;
+                case 'M':
+                    if (!penDown) { // tolerate a missing 'D'
+                        drawDot(canvas, p);
+                        overlay.dot(p.x, p.y);
+                    } else {
+                        drawSegment(canvas, last, p);
+                        overlay.segment(last.x, last.y, p.x, p.y);
+                    }
+                    last = p;
+                    penDown = true;
+                    hasInk = canvasChanged = true;
+                    break;
+                case 'U':
+                    penDown = false;
+                    break;
+                case 'C':
+                    canvas.clear(sf::Color::Transparent);
+                    overlay.clear();
+                    penDown = false;
+                    hasInk = false;
+                    canvasChanged = true;
+                    break;
+            }
+        }
+        events.clear();
+        if (canvasChanged) canvas.display();
+        overlay.commit();
+
+        // Hide the window entirely when there is nothing to show.
+        if (hasInk != visible) {
+            window.setVisible(hasInk);
+            visible = hasInk;
+            if (visible) overlay.raise(window); // re-assert always-on-top after re-mapping
+        }
+
+        if (visible) {
+            window.clear(CLEAR_COLOR);
+            window.draw(canvasSprite);
+            window.display();
+        } else {
+            sf::sleep(sf::milliseconds(16));
+        }
     }
 }
 
-// Broadcast message to pair with Android device
-void broadcastMessage() {
+// ---------------------------------------------------------------------------
+// Networking
+// ---------------------------------------------------------------------------
+static void broadcastLoop() {
+    // Keep announcing ourselves forever so the phone can (re)pair at any time.
     sf::UdpSocket socket;
-    socket.setBlocking(true);
-
-    std::string message = "Hello from Graphos Desktop app";
-    sf::IpAddress broadcastAddress = sf::IpAddress::Broadcast;
-    unsigned short port = 5555;
-    // we will broadcast each 100 millisecond until the connection is made
-    while (keepBroadcasting) {
-        if (socket.send(message.c_str(), message.size(), broadcastAddress, port) != sf::Socket::Done) {
-            std::cerr << "Error sending broadcast message.\n";
-        } else {
-            print("Broadcast message sent.");
-        }
-        std::this_thread::sleep_for(std::chrono::milliseconds(100));  
+    const std::string message = "Hello from Graphos Desktop app";
+    while (true) {
+        socket.send(message.c_str(), message.size(), sf::IpAddress::Broadcast, 5555);
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
     }
 }
 
+static void handleLine(const std::string& line) {
+    if (line.empty()) return;
+    std::istringstream in(line);
+    char type = 0;
+    float x = 0.f, y = 0.f;
+    in >> type;
+    if (type == 'D' || type == 'M') {
+        if (!(in >> x >> y)) return;
+        x = std::min(std::max(x, 0.f), 1.f);
+        y = std::min(std::max(y, 0.f), 1.f);
+        pushEvent({type, x, y});
+    } else if (type == 'U' || type == 'C') {
+        pushEvent({type, 0.f, 0.f});
+    } else {
+        print("Ignoring: " + line);
+    }
+}
 
+static void clientLoop(std::unique_ptr<sf::TcpSocket> client) {
+    print("Connection from " + client->getRemoteAddress().toString());
+    std::string buffer;
+    char chunk[4096];
+    std::size_t received = 0;
+    while (client->receive(chunk, sizeof(chunk), received) == sf::Socket::Done) {
+        buffer.append(chunk, received);
+        std::size_t pos;
+        while ((pos = buffer.find('\n')) != std::string::npos) {
+            handleLine(buffer.substr(0, pos));
+            buffer.erase(0, pos + 1);
+        }
+        if (buffer.size() > 1 << 16) buffer.clear(); // garbage guard
+    }
+    print("Client disconnected");
+}
 
-
-
-void startServer() {
-    sf::IpAddress serverIp = sf::IpAddress::Any;
-    unsigned short serverPort = 5000;
-
+static void serverLoop() {
     sf::TcpListener listener;
-    listener.setBlocking(false);
-    // Binding the server to the port
-    if (listener.listen(serverPort) != sf::Socket::Done) {
-        std::cerr << "Error binding the server to port " << serverPort << std::endl;
-        exit(-1);
+    if (listener.listen(5000) != sf::Socket::Done) {
+        std::cerr << "Error binding the server to port 5000\n";
+        std::exit(-1);
     }
-
-    listener.setBlocking(true);
-    print("Server listening on " + serverIp.toString() + ":" + std::to_string(serverPort));
-
     while (true) {
-        sf::TcpSocket client;
-
-
-        if (listener.accept(client) != sf::Socket::Done) {
-            std::cerr << "Error accepting connection" << std::endl;
-            continue;
-        }
-
-        sf::IpAddress clientIp = client.getRemoteAddress();
-        unsigned short clientPort = client.getRemotePort();
-        print( "Connection from " + clientIp.toString() + ":" + std::to_string(clientPort));
-
-        // Receive pairing message 
-        char data[5000];
-        std::size_t received;
-        if (client.receive(data, sizeof(data), received) == sf::Socket::Done) {
-            data[4999] = '\0';
-            std::string receivedData(data, received);
-            print( "Received: " + receivedData);
-
-            // If paired, stop broadcasting
-            if (receivedData == "Hello from Graphos android app") {
-                keepBroadcasting = false;
-                print( "Pairing successful");
-                client.disconnect();
-                break; 
-            }
-        }
-
-        client.disconnect();
-    }
-
-    // after pairing, wait for PNG files
-    while (true) {
-        sf::TcpSocket client;
-
-        if (listener.accept(client) != sf::Socket::Done) {
-            std::cerr << "Error accepting connection for PNG transfer" << std::endl;
-            continue;
-        }
-
-        std::string size_str;
-        char ch;
-        while (true) {
-            std::size_t receivedBytes = 0;
-            if (client.receive(&ch, 1, receivedBytes) != sf::Socket::Done || ch == '\n') {
-                break;
-            }
-            size_str += ch;
-        }
-
-        std::size_t image_size = std::stoul(size_str);
-        print( "Receiving image of size: " + std::to_string(image_size) + " bytes");
-
-        std::vector<char> image_data(image_size);
-        std::size_t total_received = 0;
-        
-        // Waiting until we get the full image 
-        while (total_received < image_size) {
-            std::size_t received;
-            if (client.receive(&image_data[total_received], image_size - total_received, received) != sf::Socket::Done) {
-                std::cerr << "Error receiving image data.\n";
-                break;
-            }
-            total_received += received;
-        }
-
-        if (total_received == image_size) {
-            print("Image received successfully");
-
-            //changing the global image_data 
-            std::lock_guard<std::mutex> lock(image_data_mutex);
-            {
-            if(image_size != 0){
-                update = true;
-                windowVisible = true;
-                global_image_data = std::make_shared<std::vector<char>>(image_data); // Store image data globally
-            }
-            else {
-                windowVisible = false;
-            }
-            }
-        } else {
-            std::cerr << "Image receiving failed.\n";
-        }
-
-        client.disconnect();
+        auto client = std::make_unique<sf::TcpSocket>();
+        if (listener.accept(*client) != sf::Socket::Done) continue;
+        std::thread(clientLoop, std::move(client)).detach();
     }
 }
 
 int main() {
-    std::thread serverThread(startServer);
-    broadcastMessage();
-    std::thread GUIThread(displayDrawing);
-    
-    serverThread.join();
-    GUIThread.join();
+#if defined(SFML_SYSTEM_LINUX)
+    XInitThreads();
+#endif
+    std::thread(serverLoop).detach();
+    std::thread(broadcastLoop).detach();
+    runOverlay(); // GUI on the main thread
     return 0;
 }
