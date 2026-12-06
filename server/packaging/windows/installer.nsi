@@ -43,6 +43,14 @@ VIAddVersionKey "FileVersion" "${VERSION}"
 VIAddVersionKey "ProductVersion" "${VERSION}"
 VIAddVersionKey "LegalCopyright" "MIT License"
 
+Function .onInit
+  SetRegView 64
+FunctionEnd
+
+Function un.onInit
+  SetRegView 64
+FunctionEnd
+
 ; The installer runs elevated; start the app through Explorer so it runs as the normal user.
 Function LaunchAsUser
   Exec '"$WINDIR\explorer.exe" "$INSTDIR\Graphos.exe"'
@@ -59,9 +67,11 @@ Section "Graphos"
   CreateShortcut "$SMPROGRAMS\Graphos.lnk" "$INSTDIR\Graphos.exe"
   CreateShortcut "$DESKTOP\Graphos.lnk" "$INSTDIR\Graphos.exe"
 
-  ; Let the phone reach Graphos (TCP 5557 + UDP discovery) without a firewall prompt.
-  nsExec::Exec 'netsh advfirewall firewall delete rule name="Graphos"'
+  ; Let the phone reach Graphos without a firewall prompt. First remove every existing rule for
+  ; this exe: Windows' own "allow access?" prompt leaves BLOCK rules that override allow rules.
+  nsExec::Exec 'netsh advfirewall firewall delete rule name=all program="$INSTDIR\Graphos.exe"'
   nsExec::Exec 'netsh advfirewall firewall add rule name="Graphos" dir=in action=allow program="$INSTDIR\Graphos.exe" enable=yes profile=any'
+  WriteRegStr HKLM "Software\Graphos" "FirewallProgram" "$INSTDIR\Graphos.exe"
 
   WriteRegStr HKLM "Software\Graphos" "InstallDir" "$INSTDIR"
   WriteRegStr HKLM "${UNINST_KEY}" "DisplayName" "Graphos"
@@ -76,7 +86,7 @@ SectionEnd
 Section "Uninstall"
   nsExec::Exec 'taskkill /F /IM Graphos.exe'
   SetShellVarContext all
-  nsExec::Exec 'netsh advfirewall firewall delete rule name="Graphos"'
+  nsExec::Exec 'netsh advfirewall firewall delete rule name=all program="$INSTDIR\Graphos.exe"'
   Delete "$SMPROGRAMS\Graphos.lnk"
   Delete "$DESKTOP\Graphos.lnk"
   Delete "$INSTDIR\Graphos.exe"

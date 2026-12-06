@@ -144,6 +144,22 @@ void drawPanel(sf::RenderWindow& window, Server& server, Config& config, Canvas&
     ImGui::EndChild();
     ImGui::Spacing();
 
+    // ---- Windows Firewall ----
+    platform::FirewallState fw = platform::firewallState();
+    if (fw != platform::FirewallState::Ok) {
+        beginCard("firewall");
+        statusDot(kWarn);
+        ImGui::TextUnformatted("Windows Firewall");
+        hint("Graphos needs to be allowed through the firewall so your phone can connect.");
+        if (fw == platform::FirewallState::Working) {
+            hint("Waiting for you to confirm in the Windows prompt...");
+        } else if (accentButton("Allow Graphos")) {
+            platform::setupFirewall();
+        }
+        ImGui::EndChild();
+        ImGui::Spacing();
+    }
+
     // ---- options ----
     beginCard("options");
     bool share = config.shareScreen();
@@ -224,6 +240,8 @@ void drawPanel(sf::RenderWindow& window, Server& server, Config& config, Canvas&
 } // namespace
 
 int main() {
+    int exitCode = 0;
+    if (platform::handleCommandLine(exitCode)) return exitCode;
     platform::init();
 
     Config config;

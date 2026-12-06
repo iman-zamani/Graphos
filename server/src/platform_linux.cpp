@@ -366,6 +366,9 @@ private:
 std::unique_ptr<Mouse> createMouse() { return std::make_unique<X11Mouse>(); }
 
 // ---------------------------------------------------------------------------
+bool handleCommandLine(int&) { return false; }
+FirewallState firewallState() { return FirewallState::Ok; }
+void setupFirewall() {}
 bool needsPermissions() { return false; }
 bool hasScreenRecordingPermission() { return true; }
 void requestScreenRecordingPermission() {}

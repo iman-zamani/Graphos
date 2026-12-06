@@ -417,6 +417,9 @@ std::unique_ptr<Mouse> createMouse() { return std::make_unique<MacMouse>(); }
 // Permissions. Requesting adds Graphos to the list in System Settings, and we open the
 // right page so the user only has to flip one switch.
 // ---------------------------------------------------------------------------
+bool handleCommandLine(int&) { return false; }
+FirewallState firewallState() { return FirewallState::Ok; }
+void setupFirewall() {}
 bool needsPermissions() { return true; }
 bool hasScreenRecordingPermission() { return CGPreflightScreenCaptureAccess(); }
 

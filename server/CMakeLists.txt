@@ -98,7 +98,7 @@ target_link_libraries(Graphos PRIVATE sfml-graphics sfml-window sfml-network sfm
 
 if(WIN32)
     target_compile_definitions(Graphos PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
-    target_link_libraries(Graphos PRIVATE dwmapi shcore iphlpapi ws2_32 gdi32 user32 shell32)
+    target_link_libraries(Graphos PRIVATE dwmapi shcore iphlpapi ws2_32 gdi32 user32 shell32 ole32 advapi32)
     set_target_properties(Graphos PROPERTIES WIN32_EXECUTABLE TRUE)  # no console window
     if(MINGW)
         # one self-contained .exe: no libstdc++/libgcc/winpthread DLLs

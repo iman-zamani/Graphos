@@ -15,6 +15,9 @@ namespace platform {
 
 // Call first thing in main() (DPI awareness on Windows, X threads on Linux, ...).
 void init();
+// Handles special command-line modes (e.g. the elevated firewall helper on Windows).
+// Returns true if the process should exit afterwards with `exitCode`.
+bool handleCommandLine(int& exitCode);
 
 std::string computerName();
 // Directory for settings / paired phones; created if missing.
@@ -78,6 +81,12 @@ std::unique_ptr<Mouse> createMouse();
 // ---------------------------------------------------------------------------
 // Permissions (macOS only; always "granted" elsewhere)
 // ---------------------------------------------------------------------------
+// Windows Firewall: is the "allow Graphos" rule missing? (always false elsewhere)
+enum class FirewallState { Ok, NeedsSetup, Working };
+FirewallState firewallState();
+// Asks for administrator rights (UAC) and adds the rule. Returns immediately.
+void setupFirewall();
+
 bool needsPermissions();                 // true on macOS
 bool hasScreenRecordingPermission();
 void requestScreenRecordingPermission();

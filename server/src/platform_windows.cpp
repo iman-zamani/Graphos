@@ -3,14 +3,18 @@
 #define _WIN32_WINNT 0x0A00
 #endif
 #include <windows.h>
+#include <objbase.h>
 #include <shellapi.h>
 
 #include "platform.h"
 #include "canvas.h"
 #include "jpeg.h"
 
+#include <atomic>
 #include <chrono>
 #include <cmath>
+#include <fstream>
+#include <thread>
 #include <cstring>
 #include <filesystem>
 #include <mutex>
@@ -359,6 +363,128 @@ private:
 std::unique_ptr<Mouse> createMouse() { return std::make_unique<WinMouse>(); }
 
 // ---------------------------------------------------------------------------
+// Windows Firewall
+//
+// The first time a program listens, Windows asks "allow access?" and stores the answer as
+// rules for that .exe - including BLOCK rules for the network types that weren't ticked
+// (often the one you're on). Block rules beat allow rules, so the phone can't connect.
+// The fix runs Graphos.exe --setup-firewall elevated: it deletes every rule for this exe and
+// adds one "allow on all networks" rule. Done once per exe location (the installer does it too).
+// ---------------------------------------------------------------------------
+namespace {
+std::wstring exePath() {
+    std::wstring buf(32768, L'\0');
+    DWORD n = GetModuleFileNameW(nullptr, buf.data(), static_cast<DWORD>(buf.size()));
+    buf.resize(n);
+    return buf;
+}
+
+std::filesystem::path firewallMarker() { return std::filesystem::u8path(configDir()) / "firewall.ok"; }
+std::filesystem::path firewallAskedMarker() { return std::filesystem::u8path(configDir()) / "firewall.asked"; }
+
+bool sameText(const std::wstring& a, const std::wstring& b) {
+    return CompareStringOrdinal(a.c_str(), -1, b.c_str(), -1, TRUE) == CSTR_EQUAL;
+}
+
+bool firewallConfiguredForThisExe() {
+    std::wstring exe = exePath();
+    // set by the Graphos app after a successful setup...
+    std::wifstream in(firewallMarker());
+    std::wstring line;
+    if (std::getline(in, line) && sameText(line, exe)) return true;
+    // ...or by the installer
+    wchar_t value[4096];
+    DWORD size = sizeof(value);
+    if (RegGetValueW(HKEY_LOCAL_MACHINE, L"Software\\Graphos", L"FirewallProgram", RRF_RT_REG_SZ,
+                     nullptr, value, &size) == ERROR_SUCCESS &&
+        sameText(value, exe))
+        return true;
+    return false;
+}
+
+std::atomic<int> gFirewall{-1};  // -1 unknown, else FirewallState
+
+int runHidden(std::wstring cmd) {
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi))
+        return -1;
+    WaitForSingleObject(pi.hProcess, 30000);
+    DWORD code = 1;
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hProcess);
+    CloseHandle(pi.hThread);
+    return static_cast<int>(code);
+}
+} // namespace
+
+bool handleCommandLine(int& exitCode) {
+    int argc = 0;
+    LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    bool setup = argv && argc >= 2 && wcscmp(argv[1], L"--setup-firewall") == 0;
+    if (argv) LocalFree(argv);
+    if (!setup) return false;
+
+    wchar_t sys[MAX_PATH];
+    GetSystemDirectoryW(sys, MAX_PATH);
+    const std::wstring netsh = std::wstring(L"\"") + sys + L"\\netsh.exe\" advfirewall firewall ";
+    const std::wstring exe = exePath();
+    runHidden(netsh + L"delete rule name=all program=\"" + exe + L"\"");  // fails harmlessly if none
+    int r = runHidden(netsh + L"add rule name=\"Graphos\" dir=in action=allow program=\"" + exe +
+                      L"\" enable=yes profile=any description=\"Lets your phone connect to Graphos\"");
+    exitCode = r == 0 ? 0 : 1;
+    return true;
+}
+
+FirewallState firewallState() {
+    int s = gFirewall;
+    if (s < 0) {
+        s = static_cast<int>(firewallConfiguredForThisExe() ? FirewallState::Ok : FirewallState::NeedsSetup);
+        int expected = -1;
+        gFirewall.compare_exchange_strong(expected, s);
+        s = gFirewall;
+        // first run of this exe: ask right away (once); afterwards the panel shows a button
+        std::error_code ec;
+        if (s == static_cast<int>(FirewallState::NeedsSetup) && !std::filesystem::exists(firewallAskedMarker(), ec)) {
+            std::ofstream(firewallAskedMarker()) << "1";
+            setupFirewall();
+            s = gFirewall;
+        }
+    }
+    return static_cast<FirewallState>(s);
+}
+
+void setupFirewall() {
+    int expected = static_cast<int>(FirewallState::NeedsSetup);
+    if (!gFirewall.compare_exchange_strong(expected, static_cast<int>(FirewallState::Working))) {
+        expected = -1;
+        if (!gFirewall.compare_exchange_strong(expected, static_cast<int>(FirewallState::Working))) return;
+    }
+    std::thread([] {
+        CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        const std::wstring exe = exePath();
+        SHELLEXECUTEINFOW sei{};
+        sei.cbSize = sizeof(sei);
+        sei.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC;
+        sei.lpVerb = L"runas";  // UAC prompt
+        sei.lpFile = exe.c_str();
+        sei.lpParameters = L"--setup-firewall";
+        sei.nShow = SW_HIDE;
+        bool ok = false;
+        if (ShellExecuteExW(&sei) && sei.hProcess) {
+            WaitForSingleObject(sei.hProcess, 60000);
+            DWORD code = 1;
+            GetExitCodeProcess(sei.hProcess, &code);
+            CloseHandle(sei.hProcess);
+            ok = code == 0;
+        }
+        if (ok) std::wofstream(firewallMarker()) << exe << L"\n";
+        gFirewall = static_cast<int>(ok ? FirewallState::Ok : FirewallState::NeedsSetup);
+        CoUninitialize();
+    }).detach();
+}
+
 bool needsPermissions() { return false; }
 bool hasScreenRecordingPermission() { return true; }
 void requestScreenRecordingPermission() {}
