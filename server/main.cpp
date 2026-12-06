@@ -12,7 +12,8 @@
      -lopengl32 -lfreetype -lwinmm -lgdi32 -lws2_32 -static */
 
 /*
- * Protocol (one persistent TCP connection on port 5000, one command per line).
+ * Protocol (one persistent TCP connection on port 5557, one command per line).
+ * (Not 5000: macOS 12+ uses port 5000 for its AirPlay Receiver.)
  * Coordinates are normalised to 0..1 so phone and desktop resolutions don't matter.
  *   D x y   pen down (start a new stroke)
  *   M x y   pen moved (continue the stroke)
@@ -370,8 +371,10 @@ static void clientLoop(std::unique_ptr<sf::TcpSocket> client) {
 
 static void serverLoop() {
     sf::TcpListener listener;
-    if (listener.listen(5000) != sf::Socket::Done) {
-        std::cerr << "Error binding the server to port 5000\n";
+    const unsigned short port = 5557; // must match serverPort in the Android app
+    if (listener.listen(port) != sf::Socket::Done) {
+        std::cerr << "Error: port " << port << " is already in use. Is another copy of Graphos running?\n"
+                  << "Check what holds it with:  lsof -nP -iTCP:" << port << " -sTCP:LISTEN\n";
         std::exit(-1);
     }
     while (true) {

@@ -33,7 +33,7 @@ class MainActivity : AppCompatActivity(), DrawingView.StrokeListener {
     @Volatile private var serverIp: String? = null
 
     private val listenPort = 5555
-    private val serverPort = 5000
+    private val serverPort = 5557 // not 5000: macOS uses that for AirPlay Receiver
     private val expectedResponse = "Hello from Graphos Desktop app"
 
     override fun onCreate(savedInstanceState: Bundle?) {
