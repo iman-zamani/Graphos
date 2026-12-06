@@ -1,9 +1,12 @@
 // macOS implementation (macOS 12.3+). Compiled as Objective-C++ with ARC.
+#define GL_SILENCE_DEPRECATION
 #import <ApplicationServices/ApplicationServices.h>
 #import <Cocoa/Cocoa.h>
 #import <CoreMedia/CoreMedia.h>
 #import <CoreVideo/CoreVideo.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
+
+#include <SFML/OpenGL.hpp>
 
 #include "canvas.h"
 #include "jpeg.h"
@@ -120,12 +123,17 @@ public:
 
     void present(Canvas& canvas, const sf::IntRect& dirty) override {
         if (dirty.width <= 0 || dirty.height <= 0) return;
-        m_window.setActive(true);
-        m_window.clear(sf::Color::Transparent);
-        sf::Sprite sprite(canvas.composite().getTexture());
-        // the canvas is premultiplied, which is also what the window compositor expects
-        m_window.draw(sprite, sf::RenderStates(sf::BlendMode(sf::BlendMode::One, sf::BlendMode::OneMinusSrcAlpha)));
-        m_window.display();
+        // The canvas is rendered in another OpenGL context. On macOS its changes are only
+        // guaranteed to be visible here after that context flushes AND this one binds the
+        // texture again; SFML skips re-binding "the same" texture, so without this the
+        // overlay showed the previous state (the last dot appeared only with the next one).
+        if (canvas.composite().setActive(true)) {
+            glFlush();
+            canvas.composite().setActive(false);
+        }
+        m_texture = &canvas.composite().getTexture();
+        draw();
+        m_refresh = 3;  // and draw again over the next frames, in case the GPU was still busy
     }
 
     void setVisible(bool v) override {
@@ -139,11 +147,27 @@ public:
         sf::Event e;
         while (m_window.pollEvent(e)) {
         }
+        if (m_refresh > 0 && m_texture) {
+            --m_refresh;
+            draw();
+        }
     }
 
 private:
+    void draw() {
+        if (!m_texture || !m_window.setActive(true)) return;
+        m_window.resetGLStates();  // forget the cached texture binding: re-bind every time
+        m_window.clear(sf::Color::Transparent);
+        sf::Sprite sprite(*m_texture);
+        // the canvas is premultiplied, which is also what the window compositor expects
+        m_window.draw(sprite, sf::RenderStates(sf::BlendMode(sf::BlendMode::One, sf::BlendMode::OneMinusSrcAlpha)));
+        m_window.display();
+    }
+
     sf::RenderWindow m_window;
     sf::Vector2u m_size;
+    const sf::Texture* m_texture = nullptr;
+    int m_refresh = 0;
 };
 
 std::unique_ptr<Overlay> createOverlay() { return std::make_unique<MacOverlay>(); }
