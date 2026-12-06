@@ -76,15 +76,19 @@ object Link {
 
     private const val CLEAR_HISTORY = "\u0000clear"
 
-    fun connect(context: Context, target: Computer) = connect(Prefs(context), target)
+    fun connect(context: Context, target: Computer) {
+        val app = context.applicationContext
+        // computers on the Wi-Fi are reached over the Wi-Fi even if a VPN is on
+        connect(Prefs(app), target) { socket, host -> LocalNetwork.networkFor(app, host)?.bindSocket(socket) }
+    }
 
-    fun connect(prefs: LinkIdentity, target: Computer) {
+    fun connect(prefs: LinkIdentity, target: Computer, bind: (Socket, String) -> Unit = { _, _ -> }) {
         stop(sayBye = false)
         preview = prefs.previewOn
         computer = target
         outbox = Channel(Channel.UNLIMITED)
         val box = outbox
-        job = scope.launch { run(prefs, target, box) }
+        job = scope.launch { run(prefs, target, box, bind) }
     }
 
     /** Leave: tells the computer (which then clears the drawing) and closes the connection. */
@@ -131,7 +135,7 @@ object Link {
     }
 
     // ------------------------------------------------------------------
-    private suspend fun run(prefs: LinkIdentity, target: Computer, box: Channel<String>) {
+    private suspend fun run(prefs: LinkIdentity, target: Computer, box: Channel<String>, bind: (Socket, String) -> Unit) {
         val history = ArrayList<String>()
         var everConnected = false
         var failures = 0
@@ -142,6 +146,7 @@ object Link {
             try {
                 Socket().use { socket ->
                     socket.tcpNoDelay = true  // small packets out immediately
+                    runCatching { bind(socket, host) }
                     socket.connect(InetSocketAddress(host, target.port), 4000)
                     val out = BufferedOutputStream(socket.getOutputStream(), 64 * 1024)
                     val input = DataInputStream(BufferedInputStream(socket.getInputStream(), 64 * 1024))

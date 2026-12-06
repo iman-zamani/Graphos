@@ -70,6 +70,7 @@ object Discovery {
                 socket.reuseAddress = true
                 socket.broadcast = true
                 socket.bind(InetSocketAddress(5555))
+                LocalNetwork.network(context)?.let { runCatching { it.bindSocket(socket) } }
                 socket.soTimeout = 1000
                 val buf = ByteArray(1024)
                 while (currentCoroutineContext().isActive) {
