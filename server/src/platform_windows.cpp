@@ -19,9 +19,6 @@
 #include <filesystem>
 #include <mutex>
 
-#ifndef WDA_EXCLUDEFROMCAPTURE
-#define WDA_EXCLUDEFROMCAPTURE 0x00000011
-#endif
 
 namespace platform {
 
@@ -109,8 +106,7 @@ std::string uiFontPath() {
 }
 
 // ---------------------------------------------------------------------------
-// Overlay: per-pixel-alpha layered window (UpdateLayeredWindow), click-through,
-// topmost, and excluded from screen capture.
+// Overlay: per-pixel-alpha layered window (UpdateLayeredWindow), click-through, topmost.
 // ---------------------------------------------------------------------------
 namespace {
 LRESULT CALLBACK overlayProc(HWND h, UINT msg, WPARAM w, LPARAM l) {
@@ -135,7 +131,8 @@ public:
         m_hwnd = CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
                                  L"GraphosOverlay", L"Graphos overlay", WS_POPUP, 0, 0, static_cast<int>(m_w),
                                  static_cast<int>(m_h), nullptr, nullptr, inst, nullptr);
-        SetWindowDisplayAffinity(m_hwnd, WDA_EXCLUDEFROMCAPTURE);  // Windows 10 2004+; ignored before
+        // Not excluded from capture: Zoom/Teams/OBS should show the drawings to your audience.
+        // The phone preview leaves it out anyway (GDI capture skips layered windows).
 
         HDC screen = GetDC(nullptr);
         m_memDC = CreateCompatibleDC(screen);

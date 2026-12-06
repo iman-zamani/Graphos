@@ -35,6 +35,7 @@ namespace platform {
 namespace {
 id gActivity = nil;               // keeps App Nap off
 __weak NSWindow* gPanel = nil;    // the control panel window
+std::atomic<long> gOverlayWindowNumber{0};
 
 NSWindow* nsWindow(sf::WindowBase& w) { return (__bridge NSWindow*)w.getSystemHandle(); }
 
@@ -116,9 +117,11 @@ public:
                                  NSWindowCollectionBehaviorStationary |
                                  NSWindowCollectionBehaviorFullScreenAuxiliary |
                                  NSWindowCollectionBehaviorIgnoresCycle];
-        [w setSharingType:NSWindowSharingNone];
+        // No NSWindowSharingNone: Zoom/Teams/OBS should show the drawings to your audience.
+        // Only the phone preview leaves the overlay out (see SCKCapture).
         [w setFrame:frame display:NO];
         [w orderOut:nil];
+        gOverlayWindowNumber = [w windowNumber];
     }
 
     sf::Vector2u size() const override { return m_size; }
@@ -178,7 +181,8 @@ std::unique_ptr<Overlay> createOverlay() { return std::make_unique<MacOverlay>()
 
 // ---------------------------------------------------------------------------
 // Screen capture with ScreenCaptureKit (needs the Screen Recording permission).
-// Our own windows (overlay and panel) are excluded from the capture.
+// Only the drawing overlay is left out (the phone draws its own strokes); the Graphos
+// window itself is included, so you can see and click it with the pointer tool.
 // ---------------------------------------------------------------------------
 @class GraphosStreamOutput;
 
@@ -287,8 +291,9 @@ private:
         m_started = true;
         std::shared_ptr<SharedCapture> shared = m_shared;
         dispatch_queue_t queue = dispatch_queue_create("graphos.capture", DISPATCH_QUEUE_SERIAL);
+        const long overlayNumber = gOverlayWindowNumber;
         [SCShareableContent getShareableContentExcludingDesktopWindows:NO
-                                                   onScreenWindowsOnly:YES
+                                                   onScreenWindowsOnly:NO
                                                      completionHandler:^(SCShareableContent* content, NSError* error) {
             if (!content || error || shared->cancelled) {
                 shared->failed = true;
@@ -302,13 +307,11 @@ private:
                 shared->failed = true;
                 return;
             }
-            NSMutableArray<SCRunningApplication*>* mine = [NSMutableArray array];
-            for (SCRunningApplication* app in content.applications)
-                if (app.processID == getpid()) [mine addObject:app];
+            NSMutableArray<SCWindow*>* excluded = [NSMutableArray array];
+            for (SCWindow* w in content.windows)
+                if (static_cast<long>(w.windowID) == overlayNumber) [excluded addObject:w];
 
-            SCContentFilter* filter = [[SCContentFilter alloc] initWithDisplay:display
-                                                         excludingApplications:mine
-                                                              exceptingWindows:@[]];
+            SCContentFilter* filter = [[SCContentFilter alloc] initWithDisplay:display excludingWindows:excluded];
             SCStreamConfiguration* cfg = [[SCStreamConfiguration alloc] init];
             size_t dw = static_cast<size_t>(display.width), dh = static_cast<size_t>(display.height);
             size_t tw = std::min(static_cast<size_t>(maxWidth), dw);
