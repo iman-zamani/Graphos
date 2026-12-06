@@ -1,6 +1,7 @@
 #include "net.h"
 #include "jpeg.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <sstream>
@@ -9,8 +10,11 @@
 #ifdef _WIN32
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#include <iphlpapi.h>
 #else
 #include <arpa/inet.h>
+#include <ifaddrs.h>
+#include <net/if.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -63,6 +67,104 @@ class AdoptedSocket : public sf::TcpSocket {
 public:
     void adopt(sf::SocketHandle h) { create(h); }
 };
+
+// ---------------------------------------------------------------------------
+// Network interfaces. Discovery broadcasts go out of EVERY interface separately, from a socket
+// bound to that interface's address. A single 255.255.255.255 broadcast only leaves through one
+// interface (on Windows often a virtual Hyper-V/WSL/VirtualBox adapter, or the VPN), so the
+// phone on the Wi-Fi never hears it.
+// ---------------------------------------------------------------------------
+struct Interface {
+    uint32_t ip = 0;         // host byte order
+    uint32_t broadcast = 0;  // subnet broadcast, host byte order
+};
+
+std::string ipToString(uint32_t ip) {
+    return std::to_string(ip >> 24) + "." + std::to_string((ip >> 16) & 255) + "." +
+           std::to_string((ip >> 8) & 255) + "." + std::to_string(ip & 255);
+}
+
+bool isPrivateLan(uint32_t ip) {
+    return (ip >> 24) == 192 && ((ip >> 16) & 255) == 168 ? true
+         : (ip >> 24) == 172 && ((ip >> 16) & 255) >= 16 && ((ip >> 16) & 255) <= 31 ? true
+         : (ip >> 24) == 10;
+}
+
+std::vector<Interface> localInterfaces() {
+    std::vector<Interface> out;
+#ifdef _WIN32
+    ULONG size = 16 * 1024;
+    std::vector<unsigned char> buf(size);
+    auto* list = reinterpret_cast<IP_ADAPTER_ADDRESSES*>(buf.data());
+    ULONG flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
+    ULONG r = GetAdaptersAddresses(AF_INET, flags, nullptr, list, &size);
+    if (r == ERROR_BUFFER_OVERFLOW) {
+        buf.resize(size);
+        list = reinterpret_cast<IP_ADAPTER_ADDRESSES*>(buf.data());
+        r = GetAdaptersAddresses(AF_INET, flags, nullptr, list, &size);
+    }
+    if (r != NO_ERROR) return out;
+    for (auto* a = list; a; a = a->Next) {
+        if (a->OperStatus != IfOperStatusUp || a->IfType == IF_TYPE_SOFTWARE_LOOPBACK) continue;
+        for (auto* u = a->FirstUnicastAddress; u; u = u->Next) {
+            if (u->Address.lpSockaddr->sa_family != AF_INET) continue;
+            uint32_t ip = ntohl(reinterpret_cast<sockaddr_in*>(u->Address.lpSockaddr)->sin_addr.s_addr);
+            unsigned prefix = u->OnLinkPrefixLength;
+            uint32_t mask = prefix == 0 ? 0 : prefix >= 32 ? 0xFFFFFFFFu : ~((1u << (32 - prefix)) - 1);
+            out.push_back({ip, ip | ~mask});
+        }
+    }
+#else
+    ifaddrs* list = nullptr;
+    if (getifaddrs(&list) != 0) return out;
+    for (ifaddrs* a = list; a; a = a->ifa_next) {
+        if (!a->ifa_addr || a->ifa_addr->sa_family != AF_INET) continue;
+        if (!(a->ifa_flags & IFF_UP) || (a->ifa_flags & IFF_LOOPBACK)) continue;
+        uint32_t ip = ntohl(reinterpret_cast<sockaddr_in*>(a->ifa_addr)->sin_addr.s_addr);
+        uint32_t mask = a->ifa_netmask ? ntohl(reinterpret_cast<sockaddr_in*>(a->ifa_netmask)->sin_addr.s_addr)
+                                       : 0xFFFFFF00u;
+        out.push_back({ip, ip | ~mask});
+    }
+    freeifaddrs(list);
+#endif
+    // likely home/office LAN addresses first (they are shown in the panel)
+    std::stable_sort(out.begin(), out.end(), [](const Interface& a, const Interface& b) {
+        auto rank = [](uint32_t ip) { return (ip >> 16) == 0xC0A8 ? 0 : isPrivateLan(ip) ? 1 : 2; };
+        return rank(a.ip) < rank(b.ip);
+    });
+    return out;
+}
+
+void sendUdp(RawSocket s, uint32_t to, unsigned short port, const std::string& msg) {
+    sockaddr_in dst{};
+    dst.sin_family = AF_INET;
+    dst.sin_port = htons(port);
+    dst.sin_addr.s_addr = htonl(to);
+    ::sendto(s, msg.data(), static_cast<int>(msg.size()), 0, reinterpret_cast<sockaddr*>(&dst), sizeof(dst));
+}
+
+RawSocket openUdp(uint32_t bindIp, unsigned short port) {
+#ifdef _WIN32
+    static bool wsa = [] { WSADATA d; return WSAStartup(MAKEWORD(2, 2), &d) == 0; }();
+    (void)wsa;
+#endif
+    RawSocket s = ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (s == kNoSocket) return kNoSocket;
+    int yes = 1;
+    setsockopt(s, SOL_SOCKET, SO_BROADCAST, reinterpret_cast<const char*>(&yes), sizeof(yes));
+#ifndef _WIN32
+    if (port) setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
+#endif
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(port);
+    addr.sin_addr.s_addr = htonl(bindIp);
+    if (::bind(s, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0) {
+        closeRaw(s);
+        return kNoSocket;
+    }
+    return s;
+}
 
 // Buffered line reader over a blocking SFML socket, with timeouts via a selector.
 class LineConn {
@@ -181,9 +283,10 @@ Server::Server(Config& config, platform::Mouse* mouse, sf::Vector2u screenSize, 
     : m_config(config), m_mouse(mouse), m_screen(screenSize), m_name(sanitize(std::move(name))) {}
 
 void Server::start() {
-    m_address = sf::IpAddress::getLocalAddress().toString();
+    for (const auto& i : localInterfaces()) m_addresses.push_back(ipToString(i.ip));
     std::thread([this] { listenLoop(); }).detach();
     std::thread([this] { broadcastLoop(); }).detach();
+    std::thread([this] { probeLoop(); }).detach();
     std::thread([this] { captureLoop(); }).detach();
 }
 
@@ -212,7 +315,7 @@ Server::Status Server::status() const {
     s.sharing = m_sharing;
     s.captureError = m_captureError;
     s.listenError = m_listenError;
-    s.address = m_address;
+    s.addresses = m_addresses;
     return s;
 }
 
@@ -241,18 +344,55 @@ void Server::sendToPhone(const std::string& line) {
 }
 
 // ---------------------------------------------------------------------------
+std::string Server::announcement() const {
+    return "GRAPHOS 2 " + m_config.serverId() + " " + std::to_string(kTcpPort) + " " + m_name;
+}
+
 void Server::broadcastLoop() {
-    sf::UdpSocket udp;  // SFML enables SO_BROADCAST on UDP sockets
+    std::vector<Interface> ifaces;
     int tick = 0;
     for (;;) {
-        std::string msg = "GRAPHOS 2 " + m_config.serverId() + " " + std::to_string(kTcpPort) + " " + m_name;
-        udp.send(msg.data(), msg.size(), sf::IpAddress::Broadcast, kDiscoveryPort);
-        if (++tick % 10 == 0) {  // Wi-Fi may have changed
-            std::string addr = sf::IpAddress::getLocalAddress().toString();
+        if (tick++ % 5 == 0) {  // Wi-Fi / VPN may come and go
+            ifaces = localInterfaces();
+            std::vector<std::string> addrs;
+            for (const auto& i : ifaces) addrs.push_back(ipToString(i.ip));
             std::lock_guard<std::mutex> l(m_mutex);
-            m_address = addr;
+            m_addresses = addrs;
+        }
+        const std::string msg = announcement();
+        for (const auto& i : ifaces) {
+            RawSocket s = openUdp(i.ip, 0);
+            if (s == kNoSocket) continue;
+            sendUdp(s, i.broadcast, kDiscoveryPort, msg);  // e.g. 192.168.1.255
+            sendUdp(s, 0xFFFFFFFFu, kDiscoveryPort, msg);  // 255.255.255.255 out of THIS interface
+            closeRaw(s);
         }
         std::this_thread::sleep_for(std::chrono::seconds(1));
+    }
+}
+
+// The phone also asks ("GRAPHOS? 2") on UDP 5556; we answer straight back to it. This works
+// even where our broadcasts get lost, as long as the phone's broadcast reaches us.
+void Server::probeLoop() {
+    RawSocket s = kNoSocket;
+    while ((s = openUdp(0, kProbePort)) == kNoSocket) std::this_thread::sleep_for(std::chrono::seconds(2));
+    char buf[512];
+    for (;;) {
+        sockaddr_in from{};
+#ifdef _WIN32
+        int len = sizeof(from);
+#else
+        socklen_t len = sizeof(from);
+#endif
+        int n = static_cast<int>(::recvfrom(s, buf, sizeof(buf) - 1, 0, reinterpret_cast<sockaddr*>(&from), &len));
+        if (n <= 0) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            continue;
+        }
+        std::string msg(buf, static_cast<size_t>(n));
+        if (msg.rfind("GRAPHOS? 2", 0) != 0) continue;
+        std::string reply = announcement();
+        ::sendto(s, reply.data(), static_cast<int>(reply.size()), 0, reinterpret_cast<sockaddr*>(&from), len);
     }
 }
 

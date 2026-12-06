@@ -14,6 +14,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.net.DatagramPacket
 import java.net.DatagramSocket
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.SocketTimeoutException
 
@@ -27,7 +28,9 @@ data class Computer(
 )
 
 /**
- * Listens for the desktop app's UDP broadcast ("GRAPHOS 2 <id> <port> <name>") on port 5555.
+ * Finds computers: listens for the desktop app's UDP broadcast ("GRAPHOS 2 <id> <port> <name>")
+ * on port 5555, and every 2 s also asks ("GRAPHOS? 2" to port 5556), which the desktop answers
+ * directly. The socket is bound to the Wi-Fi network so a VPN can't swallow the packets.
  * Reference counted: every started screen calls [start]/[stop].
  */
 object Discovery {
@@ -71,9 +74,19 @@ object Discovery {
                 socket.broadcast = true
                 socket.bind(InetSocketAddress(5555))
                 LocalNetwork.network(context)?.let { runCatching { it.bindSocket(socket) } }
-                socket.soTimeout = 1000
+                socket.soTimeout = 500
                 val buf = ByteArray(1024)
+                val probe = "GRAPHOS? 2".toByteArray()
+                var lastProbe = 0L
                 while (currentCoroutineContext().isActive) {
+                    if (SystemClock.elapsedRealtime() - lastProbe > 2000) {
+                        lastProbe = SystemClock.elapsedRealtime()
+                        val targets = LocalNetwork.broadcastAddresses(context) +
+                            InetAddress.getByName("255.255.255.255")
+                        for (t in targets.distinct()) {
+                            runCatching { socket.send(DatagramPacket(probe, probe.size, t, 5556)) }
+                        }
+                    }
                     val packet = DatagramPacket(buf, buf.size)
                     try {
                         socket.receive(packet)

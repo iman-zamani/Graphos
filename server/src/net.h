@@ -1,8 +1,10 @@
 #pragma once
 // Networking between the desktop and the phone.
 //
-// Discovery: every second the desktop broadcasts on UDP 5555:
+// Discovery: every second the desktop broadcasts on UDP 5555, out of every network interface:
 //     GRAPHOS 2 <serverId> <tcpPort> <computer name>
+// The phone may also broadcast "GRAPHOS? 2" to UDP 5556; the desktop answers it directly
+// with the same line.
 //
 // Session: one TCP connection (port 5557), text lines in both directions, plus binary JPEG frames.
 //   phone -> desktop
@@ -39,6 +41,7 @@
 
 constexpr unsigned short kDiscoveryPort = 5555;
 constexpr unsigned short kTcpPort = 5557;
+constexpr unsigned short kProbePort = 5556;
 
 struct DrawEvent {
     enum Type { Style, Down, Move, Up, Clear, Undo } type = Move;
@@ -61,7 +64,7 @@ public:
         bool sharing = false;
         std::string captureError;
         std::string listenError;
-        std::string address;
+        std::vector<std::string> addresses;  // this computer's IPv4 addresses, LAN first
     };
     Status status() const;
     bool takePendingNotification();  // true once for each new pairing request
@@ -75,6 +78,8 @@ public:
 private:
     void listenLoop();
     void broadcastLoop();
+    void probeLoop();
+    std::string announcement() const;
     void captureLoop();
     void handleConnection(std::shared_ptr<sf::TcpSocket> socket);
     void runSession(std::shared_ptr<Session> session);
@@ -93,5 +98,6 @@ private:
     bool m_pendingNotify = false;
     std::vector<DrawEvent> m_events;
     bool m_sharing = false;
-    std::string m_captureError, m_listenError, m_address;
+    std::string m_captureError, m_listenError;
+    std::vector<std::string> m_addresses;
 };

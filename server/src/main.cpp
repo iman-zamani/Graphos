@@ -137,7 +137,9 @@ void drawPanel(sf::RenderWindow& window, Server& server, Config& config, Canvas&
         statusDot(kMuted);
         ImGui::TextUnformatted("Waiting for a phone");
         ImGui::TextWrapped("Open Graphos on your phone (same Wi-Fi) and tap \"%s\".", computer.c_str());
-        hint("Not listed? Enter this address in the app: %s", st.address.c_str());
+        std::string addrs;
+        for (size_t i = 0; i < st.addresses.size() && i < 3; ++i) addrs += (i ? ",  " : "") + st.addresses[i];
+        if (!addrs.empty()) hint("Not listed? Enter this address in the app: %s", addrs.c_str());
     }
     ImGui::EndChild();
     ImGui::Spacing();
