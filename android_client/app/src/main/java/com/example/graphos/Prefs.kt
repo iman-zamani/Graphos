@@ -1,0 +1,70 @@
+package com.example.graphos
+
+import android.content.Context
+import android.graphics.Color
+import android.os.Build
+import android.provider.Settings
+import java.util.UUID
+
+/** Small wrapper around SharedPreferences: identity, pairing tokens and tool settings. */
+class Prefs(context: Context) : LinkIdentity {
+    private val app = context.applicationContext
+    private val p = app.getSharedPreferences("graphos", Context.MODE_PRIVATE)
+
+    /** Random id that identifies this phone to computers it pairs with. */
+    override val deviceId: String
+        get() {
+            p.getString("device_id", null)?.let { return it }
+            val id = UUID.randomUUID().toString().replace("-", "").take(16)
+            p.edit().putString("device_id", id).apply()
+            return id
+        }
+
+    /** Name shown on the computer when pairing, e.g. "Pixel 8". */
+    override val deviceName: String
+        get() {
+            val user = Settings.Global.getString(app.contentResolver, "device_name")
+            val name = if (!user.isNullOrBlank()) user else {
+                val model = Build.MODEL ?: "Android"
+                val maker = Build.MANUFACTURER ?: ""
+                if (model.startsWith(maker, ignoreCase = true)) model else "$maker $model".trim()
+            }
+            return name.replace(Regex("\\s+"), " ").take(40)
+        }
+
+    override fun token(computerId: String): String? = p.getString("token_$computerId", null)
+    override fun setToken(computerId: String, token: String) = p.edit().putString("token_$computerId", token).apply()
+    override fun clearToken(computerId: String) = p.edit().remove("token_$computerId").apply()
+
+    // ---- drawing tools ----
+    fun color(tool: DrawingView.Tool): Int = p.getInt("color_${tool.name}", defaultColor(tool))
+    fun setColor(tool: DrawingView.Tool, color: Int) = p.edit().putInt("color_${tool.name}", color).apply()
+
+    /** Brush width in "pixels on a 1080p screen". */
+    fun width(tool: DrawingView.Tool): Float = p.getFloat("width_${tool.name}", defaultWidth(tool))
+    fun setWidth(tool: DrawingView.Tool, w: Float) = p.edit().putFloat("width_${tool.name}", w).apply()
+
+    var tool: DrawingView.Tool
+        get() = runCatching { DrawingView.Tool.valueOf(p.getString("tool", "PEN")!!) }.getOrDefault(DrawingView.Tool.PEN)
+        set(v) = p.edit().putString("tool", v.name).apply()
+
+    override var previewOn: Boolean
+        get() = p.getBoolean("preview_on", true)
+        set(v) = p.edit().putBoolean("preview_on", v).apply()
+
+    /** 0..1 opacity of the screen preview behind the drawing. */
+    var previewOpacity: Float
+        get() = p.getFloat("preview_opacity", 0.35f)
+        set(v) = p.edit().putFloat("preview_opacity", v).apply()
+
+    private fun defaultColor(tool: DrawingView.Tool) = when (tool) {
+        DrawingView.Tool.HIGHLIGHTER -> Color.parseColor("#FFD60A")
+        else -> Color.parseColor("#FF3B30")
+    }
+
+    private fun defaultWidth(tool: DrawingView.Tool) = when (tool) {
+        DrawingView.Tool.HIGHLIGHTER -> 26f
+        DrawingView.Tool.ERASER -> 40f
+        else -> 5f
+    }
+}

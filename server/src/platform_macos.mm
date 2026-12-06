@@ -1,0 +1,448 @@
+// macOS implementation (macOS 12.3+). Compiled as Objective-C++ with ARC.
+#import <ApplicationServices/ApplicationServices.h>
+#import <Cocoa/Cocoa.h>
+#import <CoreMedia/CoreMedia.h>
+#import <CoreVideo/CoreVideo.h>
+#import <ScreenCaptureKit/ScreenCaptureKit.h>
+
+#include "canvas.h"
+#include "jpeg.h"
+#include "platform.h"
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <cstdlib>
+#include <filesystem>
+#include <mutex>
+#include <thread>
+#include <unistd.h>
+
+// SFML draws into an NSOpenGLView; make it see-through so the overlay window can be transparent.
+@implementation NSOpenGLView (GraphosTransparent)
+- (BOOL)isOpaque {
+    return NO;
+}
+@end
+
+namespace platform {
+
+namespace {
+id gActivity = nil;  // keeps App Nap off
+
+NSWindow* nsWindow(sf::WindowBase& w) { return (__bridge NSWindow*)w.getSystemHandle(); }
+
+NSScreen* primaryScreen() {
+    NSArray<NSScreen*>* screens = [NSScreen screens];
+    return screens.count ? screens[0] : [NSScreen mainScreen];  // screens[0] has the menu bar
+}
+} // namespace
+
+void init() {
+    // App Nap throttles background apps; we must react instantly while another app is in front.
+    gActivity = [[NSProcessInfo processInfo]
+        beginActivityWithOptions:NSActivityUserInitiatedAllowingIdleSystemSleep | NSActivityLatencyCritical
+                          reason:@"Live drawing from the phone"];
+}
+
+std::string computerName() {
+    NSString* name = [[NSHost currentHost] localizedName];
+    if (name.length) return name.UTF8String;
+    char buf[256] = {};
+    gethostname(buf, sizeof(buf) - 1);
+    std::string s(buf);
+    if (auto dot = s.find('.'); dot != std::string::npos) s.resize(dot);
+    return s.empty() ? "Mac" : s;
+}
+
+std::string configDir() {
+    NSArray<NSString*>* dirs =
+        NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES);
+    std::filesystem::path base = dirs.count ? dirs[0].UTF8String : "/tmp";
+    auto dir = base / "Graphos";
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    return dir.string();
+}
+
+void openUrl(const std::string& url) {
+    NSURL* u = [NSURL URLWithString:[NSString stringWithUTF8String:url.c_str()]];
+    if (u) [[NSWorkspace sharedWorkspace] openURL:u];
+}
+
+void bringToFront(sf::Window& window) {
+    [NSApp activateIgnoringOtherApps:YES];
+    window.requestFocus();
+}
+
+float uiScale() { return 1.f; }
+
+std::string uiFontPath() {
+    for (const char* p : {"/System/Library/Fonts/Supplemental/Arial.ttf", "/Library/Fonts/Arial.ttf"}) {
+        std::error_code ec;
+        if (std::filesystem::exists(p, ec)) return p;
+    }
+    return "";
+}
+
+// ---------------------------------------------------------------------------
+// Overlay: borderless, non-opaque SFML window above everything (also over full-screen
+// apps and on every Space), ignoring the mouse, and excluded from screen sharing.
+// ---------------------------------------------------------------------------
+class MacOverlay : public Overlay {
+public:
+    MacOverlay() {
+        NSRect frame = primaryScreen().frame;
+        m_size = {static_cast<unsigned>(frame.size.width), static_cast<unsigned>(frame.size.height)};
+        m_window.create(sf::VideoMode(m_size.x, m_size.y), "Graphos overlay", sf::Style::None);
+        m_window.setVerticalSyncEnabled(false);
+
+        NSWindow* w = nsWindow(m_window);
+        GLint opaque = 0;
+        [[(NSOpenGLView*)[w contentView] openGLContext] setValues:&opaque
+                                                     forParameter:NSOpenGLContextParameterSurfaceOpacity];
+        [w setBackgroundColor:[NSColor clearColor]];
+        [w setOpaque:NO];
+        [w setHasShadow:NO];
+        [w setIgnoresMouseEvents:YES];
+        [w setLevel:NSStatusWindowLevel];
+        [w setCollectionBehavior:NSWindowCollectionBehaviorCanJoinAllSpaces |
+                                 NSWindowCollectionBehaviorStationary |
+                                 NSWindowCollectionBehaviorFullScreenAuxiliary |
+                                 NSWindowCollectionBehaviorIgnoresCycle];
+        [w setSharingType:NSWindowSharingNone];
+        [w setFrame:frame display:NO];
+        [w orderOut:nil];
+    }
+
+    sf::Vector2u size() const override { return m_size; }
+
+    void present(Canvas& canvas, const sf::IntRect& dirty) override {
+        if (dirty.width <= 0 || dirty.height <= 0) return;
+        m_window.setActive(true);
+        m_window.clear(sf::Color::Transparent);
+        sf::Sprite sprite(canvas.composite().getTexture());
+        // the canvas is premultiplied, which is also what the window compositor expects
+        m_window.draw(sprite, sf::RenderStates(sf::BlendMode(sf::BlendMode::One, sf::BlendMode::OneMinusSrcAlpha)));
+        m_window.display();
+    }
+
+    void setVisible(bool v) override {
+        NSWindow* w = nsWindow(m_window);
+        // not sf::Window::setVisible: that would make the overlay the key window and steal focus
+        if (v) [w orderFrontRegardless];
+        else [w orderOut:nil];
+    }
+
+    void tick() override {
+        sf::Event e;
+        while (m_window.pollEvent(e)) {
+        }
+    }
+
+private:
+    sf::RenderWindow m_window;
+    sf::Vector2u m_size;
+};
+
+std::unique_ptr<Overlay> createOverlay() { return std::make_unique<MacOverlay>(); }
+
+} // namespace platform
+
+// ---------------------------------------------------------------------------
+// Screen capture with ScreenCaptureKit (needs the Screen Recording permission).
+// Our own windows (overlay and panel) are excluded from the capture.
+// ---------------------------------------------------------------------------
+@class GraphosStreamOutput;
+
+struct SharedCapture {
+    std::mutex m;
+    std::vector<uint8_t> bgra;
+    int w = 0, h = 0, stride = 0;
+    bool hasFrame = false;
+    std::atomic<bool> failed{false};
+    std::atomic<bool> cancelled{false};
+    SCStream* stream = nil;
+    GraphosStreamOutput* output = nil;
+};
+
+@interface GraphosStreamOutput : NSObject <SCStreamOutput, SCStreamDelegate>
+- (instancetype)initWithShared:(std::shared_ptr<SharedCapture>)shared;
+@end
+
+@implementation GraphosStreamOutput {
+    std::shared_ptr<SharedCapture> _shared;
+}
+
+- (instancetype)initWithShared:(std::shared_ptr<SharedCapture>)shared {
+    if ((self = [super init])) _shared = shared;
+    return self;
+}
+
+- (void)stream:(SCStream*)stream didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer ofType:(SCStreamOutputType)type {
+    if (type != SCStreamOutputTypeScreen || !CMSampleBufferIsValid(sampleBuffer)) return;
+    // Idle frames (nothing changed) carry no image.
+    CFArrayRef attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, false);
+    if (attachments && CFArrayGetCount(attachments) > 0) {
+        NSDictionary* info = (__bridge NSDictionary*)CFArrayGetValueAtIndex(attachments, 0);
+        NSNumber* status = info[SCStreamFrameInfoStatus];
+        if (status && status.integerValue != SCFrameStatusComplete) return;
+    }
+    CVImageBufferRef pb = CMSampleBufferGetImageBuffer(sampleBuffer);
+    if (!pb) return;
+    CVPixelBufferLockBaseAddress(pb, kCVPixelBufferLock_ReadOnly);
+    const uint8_t* base = static_cast<const uint8_t*>(CVPixelBufferGetBaseAddress(pb));
+    int w = static_cast<int>(CVPixelBufferGetWidth(pb));
+    int h = static_cast<int>(CVPixelBufferGetHeight(pb));
+    int stride = static_cast<int>(CVPixelBufferGetBytesPerRow(pb));
+    if (base && w > 0 && h > 0) {
+        std::lock_guard<std::mutex> l(_shared->m);
+        _shared->bgra.assign(base, base + static_cast<size_t>(stride) * h);
+        _shared->w = w;
+        _shared->h = h;
+        _shared->stride = stride;
+        _shared->hasFrame = true;
+    }
+    CVPixelBufferUnlockBaseAddress(pb, kCVPixelBufferLock_ReadOnly);
+}
+
+- (void)stream:(SCStream*)stream didStopWithError:(NSError*)error {
+    _shared->failed = true;
+}
+@end
+
+namespace platform {
+
+class SCKCapture : public ScreenCapture {
+public:
+    SCKCapture() : m_shared(std::make_shared<SharedCapture>()) {}
+
+    ~SCKCapture() override {
+        m_shared->cancelled = true;
+        SCStream* stream = nil;
+        GraphosStreamOutput* output = nil;
+        {
+            std::lock_guard<std::mutex> l(m_shared->m);
+            stream = m_shared->stream;
+            output = m_shared->output;
+            m_shared->stream = nil;
+            m_shared->output = nil;
+        }
+        if (stream) {
+            [stream stopCaptureWithCompletionHandler:^(NSError* error) {
+                (void)output;  // keep the delegate alive until the stream has stopped
+            }];
+        }
+    }
+
+    bool grab(Frame& out, int maxWidth) override {
+        if (!CGPreflightScreenCaptureAccess()) return false;
+        if (!m_started) start(maxWidth);
+        // the first frame takes a moment to arrive
+        for (int i = 0; i < 30 && !m_shared->failed; ++i) {
+            {
+                std::lock_guard<std::mutex> l(m_shared->m);
+                if (m_shared->hasFrame) {
+                    downscaleToRgb(m_shared->bgra.data(), m_shared->w, m_shared->h, m_shared->stride, true,
+                                   m_shared->w, m_shared->h, out.rgb);
+                    out.width = m_shared->w;
+                    out.height = m_shared->h;
+                    return true;
+                }
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
+        return false;
+    }
+
+private:
+    void start(int maxWidth) {
+        m_started = true;
+        std::shared_ptr<SharedCapture> shared = m_shared;
+        dispatch_queue_t queue = dispatch_queue_create("graphos.capture", DISPATCH_QUEUE_SERIAL);
+        [SCShareableContent getShareableContentExcludingDesktopWindows:NO
+                                                   onScreenWindowsOnly:YES
+                                                     completionHandler:^(SCShareableContent* content, NSError* error) {
+            if (!content || error || shared->cancelled) {
+                shared->failed = true;
+                return;
+            }
+            SCDisplay* display = nil;
+            for (SCDisplay* d in content.displays)
+                if (d.displayID == CGMainDisplayID()) display = d;
+            if (!display) display = content.displays.firstObject;
+            if (!display) {
+                shared->failed = true;
+                return;
+            }
+            NSMutableArray<SCRunningApplication*>* mine = [NSMutableArray array];
+            for (SCRunningApplication* app in content.applications)
+                if (app.processID == getpid()) [mine addObject:app];
+
+            SCContentFilter* filter = [[SCContentFilter alloc] initWithDisplay:display
+                                                         excludingApplications:mine
+                                                              exceptingWindows:@[]];
+            SCStreamConfiguration* cfg = [[SCStreamConfiguration alloc] init];
+            size_t dw = static_cast<size_t>(display.width), dh = static_cast<size_t>(display.height);
+            size_t tw = std::min(static_cast<size_t>(maxWidth), dw);
+            cfg.width = tw;
+            cfg.height = std::max<size_t>(1, dh * tw / std::max<size_t>(1, dw));
+            cfg.minimumFrameInterval = CMTimeMake(1, 8);
+            cfg.pixelFormat = kCVPixelFormatType_32BGRA;
+            cfg.showsCursor = YES;
+            cfg.queueDepth = 3;
+
+            GraphosStreamOutput* output = [[GraphosStreamOutput alloc] initWithShared:shared];
+            SCStream* stream = [[SCStream alloc] initWithFilter:filter configuration:cfg delegate:output];
+            NSError* addError = nil;
+            if (![stream addStreamOutput:output type:SCStreamOutputTypeScreen sampleHandlerQueue:queue error:&addError]) {
+                shared->failed = true;
+                return;
+            }
+            {
+                std::lock_guard<std::mutex> l(shared->m);
+                if (shared->cancelled) return;
+                shared->stream = stream;
+                shared->output = output;
+            }
+            [stream startCaptureWithCompletionHandler:^(NSError* startError) {
+                if (startError) shared->failed = true;
+            }];
+        }];
+    }
+
+    std::shared_ptr<SharedCapture> m_shared;
+    bool m_started = false;
+};
+
+std::unique_ptr<ScreenCapture> createScreenCapture() { return std::make_unique<SCKCapture>(); }
+
+// ---------------------------------------------------------------------------
+// Mouse via CGEvent (needs the Accessibility permission).
+// ---------------------------------------------------------------------------
+class MacMouse : public Mouse {
+public:
+    void moveTo(float nx, float ny) override {
+        std::lock_guard<std::mutex> l(m_mutex);
+        CGRect b = CGDisplayBounds(CGMainDisplayID());
+        CGPoint p = CGPointMake(b.origin.x + nx * (b.size.width - 1), b.origin.y + ny * (b.size.height - 1));
+        postMove(p);
+    }
+    void moveBy(float dx, float dy) override {
+        std::lock_guard<std::mutex> l(m_mutex);
+        CGPoint p = current();
+        p.x += dx;
+        p.y += dy;
+        postMove(clampToDisplays(p));
+    }
+    void button(Button b, bool down) override {
+        std::lock_guard<std::mutex> l(m_mutex);
+        CGPoint p = current();
+        CGMouseButton cb = b == Button::Left ? kCGMouseButtonLeft : b == Button::Right ? kCGMouseButtonRight : kCGMouseButtonCenter;
+        CGEventType t;
+        if (b == Button::Left) t = down ? kCGEventLeftMouseDown : kCGEventLeftMouseUp;
+        else if (b == Button::Right) t = down ? kCGEventRightMouseDown : kCGEventRightMouseUp;
+        else t = down ? kCGEventOtherMouseDown : kCGEventOtherMouseUp;
+
+        if (down) {  // macOS needs an explicit click count for double-clicks
+            auto now = std::chrono::steady_clock::now();
+            bool near = std::hypot(p.x - m_lastClickPos.x, p.y - m_lastClickPos.y) < 8.0;
+            if (b == m_lastButton && near && now - m_lastClick < std::chrono::milliseconds(450)) ++m_clicks;
+            else m_clicks = 1;
+            m_lastClick = now;
+            m_lastClickPos = p;
+            m_lastButton = b;
+        }
+        if (b == Button::Left) m_leftDown = down;
+        if (b == Button::Right) m_rightDown = down;
+
+        CGEventRef e = CGEventCreateMouseEvent(nullptr, t, p, cb);
+        CGEventSetIntegerValueField(e, kCGMouseEventClickState, m_clicks);
+        CGEventPost(kCGHIDEventTap, e);
+        CFRelease(e);
+    }
+    void scroll(float dx, float dy) override {
+        std::lock_guard<std::mutex> l(m_mutex);
+        m_sx += dx;
+        m_sy += dy;
+        int ix = static_cast<int>(m_sx), iy = static_cast<int>(m_sy);
+        m_sx -= ix;
+        m_sy -= iy;
+        if (!ix && !iy) return;
+        // positive = content moves down / right
+        CGEventRef e = CGEventCreateScrollWheelEvent(nullptr, kCGScrollEventUnitPixel, 2, iy, ix);
+        CGEventPost(kCGHIDEventTap, e);
+        CFRelease(e);
+    }
+
+private:
+    static CGPoint current() {
+        CGEventRef e = CGEventCreate(nullptr);
+        CGPoint p = CGEventGetLocation(e);
+        CFRelease(e);
+        return p;
+    }
+    static CGPoint clampToDisplays(CGPoint p) {
+        CGDirectDisplayID ids[16];
+        uint32_t n = 0;
+        CGGetActiveDisplayList(16, ids, &n);
+        for (uint32_t i = 0; i < n; ++i)
+            if (CGRectContainsPoint(CGDisplayBounds(ids[i]), p)) return p;
+        CGRect b = CGDisplayBounds(CGMainDisplayID());  // off every screen: clamp to the main one
+        p.x = std::min(std::max(p.x, b.origin.x), b.origin.x + b.size.width - 1);
+        p.y = std::min(std::max(p.y, b.origin.y), b.origin.y + b.size.height - 1);
+        return p;
+    }
+    void postMove(CGPoint p) {
+        CGEventType t = m_leftDown ? kCGEventLeftMouseDragged : m_rightDown ? kCGEventRightMouseDragged : kCGEventMouseMoved;
+        CGMouseButton b = m_rightDown && !m_leftDown ? kCGMouseButtonRight : kCGMouseButtonLeft;
+        CGEventRef e = CGEventCreateMouseEvent(nullptr, t, p, b);
+        CGEventPost(kCGHIDEventTap, e);
+        CFRelease(e);
+    }
+
+    std::mutex m_mutex;
+    bool m_leftDown = false, m_rightDown = false;
+    float m_sx = 0, m_sy = 0;
+    int m_clicks = 1;
+    Button m_lastButton = Button::Left;
+    CGPoint m_lastClickPos = CGPointMake(-1000, -1000);
+    std::chrono::steady_clock::time_point m_lastClick;
+};
+
+std::unique_ptr<Mouse> createMouse() { return std::make_unique<MacMouse>(); }
+
+// ---------------------------------------------------------------------------
+// Permissions. Requesting adds Graphos to the list in System Settings, and we open the
+// right page so the user only has to flip one switch.
+// ---------------------------------------------------------------------------
+bool needsPermissions() { return true; }
+bool hasScreenRecordingPermission() { return CGPreflightScreenCaptureAccess(); }
+
+void requestScreenRecordingPermission() {
+    CGRequestScreenCaptureAccess();
+    openUrl("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture");
+}
+
+bool hasAccessibilityPermission() { return AXIsProcessTrusted(); }
+
+void requestAccessibilityPermission() {
+    NSDictionary* opts = @{(__bridge NSString*)kAXTrustedCheckOptionPrompt : @YES};
+    AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)opts);  // adds Graphos to the list
+    openUrl("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility");
+}
+
+void relaunch() {
+    NSString* path = [[NSBundle mainBundle] bundlePath];
+    if ([path hasSuffix:@".app"]) {
+        // start the new copy after this one has exited (it needs our network port)
+        NSTask* task = [[NSTask alloc] init];
+        task.launchPath = @"/bin/sh";
+        task.arguments = @[ @"-c", [NSString stringWithFormat:@"sleep 1; /usr/bin/open -n \"%@\"", path] ];
+        [task launch];
+    }
+    std::_Exit(0);
+}
+
+} // namespace platform

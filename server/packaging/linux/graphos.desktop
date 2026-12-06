@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Graphos
+Comment=Draw on your screen from your phone
+Exec=Graphos
+Icon=graphos
+Terminal=false
+Categories=Graphics;Education;Utility;

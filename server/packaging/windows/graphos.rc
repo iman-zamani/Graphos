@@ -1,0 +1,2 @@
+// App icon for Graphos.exe (Explorer, taskbar, installer shortcuts)
+IDI_ICON1 ICON "graphos.ico"

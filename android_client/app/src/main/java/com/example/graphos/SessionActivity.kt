@@ -1,0 +1,350 @@
+package com.example.graphos
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
+import android.net.wifi.WifiManager
+import android.os.Build
+import android.os.Bundle
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup
+import android.view.WindowManager
+import android.widget.GridLayout
+import android.widget.LinearLayout
+import android.widget.PopupWindow
+import android.widget.TextView
+import android.widget.Toast
+import androidx.activity.addCallback
+import androidx.appcompat.app.AppCompatActivity
+import androidx.appcompat.widget.TooltipCompat
+import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
+import com.example.graphos.databinding.ActivitySessionBinding
+import com.google.android.material.button.MaterialButton
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.google.android.material.slider.Slider
+import kotlinx.coroutines.launch
+
+/** Drawing / touchpad screen while connected to a computer. */
+class SessionActivity : AppCompatActivity(), DrawingView.Listener {
+    private lateinit var b: ActivitySessionBinding
+    private lateinit var prefs: Prefs
+    private var wifiLock: WifiManager.WifiLock? = null
+    private var touchpadMode = false
+    private val dp by lazy { resources.displayMetrics.density }
+
+    private val palette = intArrayOf(
+        Color.WHITE, Color.parseColor("#1C1C1E"), Color.parseColor("#FF3B30"), Color.parseColor("#FF9500"),
+        Color.parseColor("#FFD60A"), Color.parseColor("#34C759"), Color.parseColor("#5AC8FA"),
+        Color.parseColor("#0A84FF"), Color.parseColor("#BF5AF2"), Color.parseColor("#FF2D55"),
+    )
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        b = ActivitySessionBinding.inflate(layoutInflater)
+        setContentView(b.root)
+        prefs = Prefs(this)
+
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        WindowInsetsControllerCompat(window, b.root).apply {
+            hide(WindowInsetsCompat.Type.systemBars())
+            systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        }
+
+        b.drawing.listener = this
+        b.drawing.previewOpacity = prefs.previewOpacity
+        setupToolbar()
+        selectTool(prefs.tool)
+        updatePreviewButton()
+
+        b.touchpad.onCommand = { Link.sendMouse(it) }
+        holdButton(b.leftClick, 0)
+        holdButton(b.rightClick, 1)
+
+        onBackPressedDispatcher.addCallback(this) { leave() }
+
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                launch { Link.state.collect { onState(it) } }
+                launch { Link.frame.collect { b.drawing.preview = if (prefs.previewOn) it else null } }
+                launch { Link.remoteCleared.collect { b.drawing.clearLocal() } }
+            }
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        Discovery.start(this)  // notices if the computer's address changes
+    }
+
+    override fun onStop() {
+        super.onStop()
+        Discovery.stop()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // Keep Wi-Fi out of power-save while drawing: power-save batches packets and causes lag.
+        val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+        @Suppress("DEPRECATION")
+        val mode = if (Build.VERSION.SDK_INT >= 29) WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                   else WifiManager.WIFI_MODE_FULL_HIGH_PERF
+        wifiLock = wm.createWifiLock(mode, "graphos:session").apply {
+            setReferenceCounted(false)
+            acquire()
+        }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        wifiLock?.release()
+        wifiLock = null
+    }
+
+    // ------------------------------------------------------------------
+    private fun onState(s: Link.State) {
+        val color = when (s) {
+            is Link.State.Connected -> {
+                b.drawing.screenAspect = s.screenW.toFloat() / s.screenH.coerceAtLeast(1)
+                R.color.good
+            }
+            is Link.State.Failed, Link.State.Idle -> {
+                finish()
+                return
+            }
+            else -> R.color.warn
+        }
+        b.statusDot.background.mutate().setTint(ContextCompat.getColor(this, color))
+    }
+
+    private fun leave() {
+        Link.disconnect()
+        finish()
+    }
+
+    // ------------------------------------------------------------------
+    // toolbar
+    // ------------------------------------------------------------------
+    private fun setupToolbar() {
+        b.toolPen.setOnClickListener { selectTool(DrawingView.Tool.PEN) }
+        b.toolHighlighter.setOnClickListener { selectTool(DrawingView.Tool.HIGHLIGHTER) }
+        b.toolEraser.setOnClickListener { selectTool(DrawingView.Tool.ERASER) }
+        b.toolPointer.setOnClickListener { selectTool(DrawingView.Tool.POINTER) }
+        b.colorButton.setOnClickListener { showColors() }
+        b.sizeButton.setOnClickListener { showSizes() }
+        b.undoButton.setOnClickListener { b.drawing.undo() }
+        b.clearButton.setOnClickListener {
+            MaterialAlertDialogBuilder(this)
+                .setTitle(R.string.clear_title)
+                .setNegativeButton(R.string.cancel, null)
+                .setPositiveButton(R.string.clear) { _, _ -> b.drawing.clear() }
+                .show()
+        }
+        b.previewButton.setOnClickListener {
+            prefs.previewOn = !prefs.previewOn
+            Link.setPreview(prefs.previewOn)
+            if (!prefs.previewOn) b.drawing.preview = null
+            updatePreviewButton()
+        }
+        b.previewButton.setOnLongClickListener {
+            showOpacity()
+            true
+        }
+        b.modeButton.setOnClickListener { setTouchpadMode(!touchpadMode) }
+        b.disconnectButton.setOnClickListener { leave() }
+        b.statusDot.setOnClickListener {
+            val s = Link.state.value
+            val text = when (s) {
+                is Link.State.Connected -> "Connected to ${s.name}"
+                is Link.State.Reconnecting -> "Reconnecting to ${s.name}…"
+                else -> "Connecting…"
+            }
+            Toast.makeText(this, text, Toast.LENGTH_SHORT).show()
+        }
+        for (v in listOf(b.toolPen, b.toolHighlighter, b.toolEraser, b.toolPointer, b.undoButton, b.clearButton,
+                         b.previewButton, b.modeButton, b.disconnectButton)) {
+            TooltipCompat.setTooltipText(v, v.contentDescription)
+        }
+    }
+
+    private fun selectTool(tool: DrawingView.Tool) {
+        prefs.tool = tool
+        b.drawing.tool = tool
+        b.toolPen.isChecked = tool == DrawingView.Tool.PEN
+        b.toolHighlighter.isChecked = tool == DrawingView.Tool.HIGHLIGHTER
+        b.toolEraser.isChecked = tool == DrawingView.Tool.ERASER
+        b.toolPointer.isChecked = tool == DrawingView.Tool.POINTER
+        applyStyle()
+    }
+
+    /** Pushes the colour/size of the current tool into the canvas and the toolbar. */
+    private fun applyStyle() {
+        val tool = b.drawing.tool
+        val drawingTool = tool != DrawingView.Tool.POINTER
+        var color = prefs.color(tool)
+        if (tool == DrawingView.Tool.HIGHLIGHTER) color = (color and 0x00FFFFFF) or 0x66000000  // translucent
+        val width = prefs.width(tool)
+        if (drawingTool) b.drawing.style = DrawingView.Style(color, width / 1080f, tool)
+
+        val showColor = tool == DrawingView.Tool.PEN || tool == DrawingView.Tool.HIGHLIGHTER
+        b.colorButton.alpha = if (showColor) 1f else 0.3f
+        b.colorButton.isEnabled = showColor
+        b.colorDot.color = prefs.color(tool).let { if (tool == DrawingView.Tool.ERASER) Color.WHITE else it }
+        b.sizeButton.alpha = if (drawingTool) 1f else 0.3f
+        b.sizeButton.isEnabled = drawingTool
+        b.sizeDot.color = Color.WHITE
+        b.sizeDot.fraction = (width / 40f).coerceIn(0.15f, 1f)
+    }
+
+    private fun updatePreviewButton() {
+        b.previewButton.setIconResource(if (prefs.previewOn) R.drawable.ic_visibility else R.drawable.ic_visibility_off)
+    }
+
+    private fun setTouchpadMode(on: Boolean) {
+        touchpadMode = on
+        b.touchpadPanel.visibility = if (on) View.VISIBLE else View.GONE
+        b.drawing.visibility = if (on) View.INVISIBLE else View.VISIBLE  // keep its size and strokes
+        b.leftRail.visibility = if (on) View.INVISIBLE else View.VISIBLE
+        for (v in listOf(b.undoButton, b.clearButton, b.previewButton)) v.visibility = if (on) View.GONE else View.VISIBLE
+        b.modeButton.setIconResource(if (on) R.drawable.ic_draw else R.drawable.ic_touchpad_mouse)
+        b.modeButton.contentDescription = getString(if (on) R.string.drawing else R.string.touchpad)
+        TooltipCompat.setTooltipText(b.modeButton, b.modeButton.contentDescription)
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun holdButton(button: MaterialButton, mouseButton: Int) {
+        // press = button down, release = button up: lets you drag with the other finger
+        button.setOnTouchListener { v, e ->
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    v.isPressed = true
+                    Link.sendMouse("MB $mouseButton 1")
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    v.isPressed = false
+                    Link.sendMouse("MB $mouseButton 0")
+                }
+            }
+            true
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // pop-ups
+    // ------------------------------------------------------------------
+    private fun popup(anchor: View, content: View, toRight: Boolean = true): PopupWindow {
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = ContextCompat.getDrawable(context, R.drawable.rail_bg)
+            val p = (14 * dp).toInt()
+            setPadding(p, p, p, p)
+            addView(content)
+        }
+        return PopupWindow(card, ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, true).apply {
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            elevation = 12 * dp
+            card.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED)
+            val loc = IntArray(2)
+            anchor.getLocationInWindow(loc)
+            val x = if (toRight) loc[0] + anchor.width + (8 * dp).toInt() else loc[0] - card.measuredWidth - (8 * dp).toInt()
+            val y = (loc[1] + anchor.height / 2 - card.measuredHeight / 2).coerceAtLeast((8 * dp).toInt())
+            showAtLocation(b.root, Gravity.NO_GRAVITY, x, y)
+        }
+    }
+
+    private fun showColors() {
+        val tool = b.drawing.tool
+        val grid = GridLayout(this).apply { columnCount = 5 }
+        lateinit var window: PopupWindow
+        for (c in palette) {
+            val dot = DotView(this).apply {
+                color = c
+                selected2 = (prefs.color(tool) and 0xFFFFFF) == (c and 0xFFFFFF)
+                layoutParams = GridLayout.LayoutParams().apply {
+                    width = (44 * dp).toInt()
+                    height = (44 * dp).toInt()
+                }
+                setOnClickListener {
+                    prefs.setColor(tool, c)
+                    applyStyle()
+                    window.dismiss()
+                }
+            }
+            grid.addView(dot)
+        }
+        window = popup(b.colorButton, grid)
+    }
+
+    private fun showSizes() {
+        val tool = b.drawing.tool
+        val sample = DotView(this).apply {
+            color = if (tool == DrawingView.Tool.ERASER) Color.WHITE else prefs.color(tool)
+            layoutParams = LinearLayout.LayoutParams((64 * dp).toInt(), (64 * dp).toInt()).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+            }
+        }
+        fun updateSample(w: Float) {
+            // approximate size as it appears on this canvas, capped to the box
+            val px = b.drawing.pixelsFor(w / 1080f)
+            sample.fraction = (px / (60 * dp)).coerceIn(0.05f, 1f)
+        }
+        val slider = Slider(this).apply {
+            valueFrom = 1f
+            valueTo = 80f
+            stepSize = 1f
+            value = prefs.width(tool).coerceIn(1f, 80f)
+            layoutParams = LinearLayout.LayoutParams((240 * dp).toInt(), ViewGroup.LayoutParams.WRAP_CONTENT)
+            addOnChangeListener { _, v, _ ->
+                prefs.setWidth(tool, v)
+                applyStyle()
+                updateSample(v)
+            }
+        }
+        updateSample(slider.value)
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(sample)
+            addView(slider)
+        }
+        popup(b.sizeButton, box)
+    }
+
+    private fun showOpacity() {
+        val label = TextView(this).apply {
+            setText(R.string.preview_opacity)
+            setTextColor(ContextCompat.getColor(context, R.color.text_secondary))
+        }
+        val slider = Slider(this).apply {
+            valueFrom = 0.1f
+            valueTo = 0.9f
+            value = prefs.previewOpacity.coerceIn(0.1f, 0.9f)
+            layoutParams = LinearLayout.LayoutParams((240 * dp).toInt(), ViewGroup.LayoutParams.WRAP_CONTENT)
+            setLabelFormatter { "${(it * 100).toInt()}%" }
+            addOnChangeListener { _, v, _ ->
+                prefs.previewOpacity = v
+                b.drawing.previewOpacity = v
+            }
+        }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(label)
+            addView(slider)
+        }
+        popup(b.previewButton, box, toRight = false)
+    }
+
+    // ------------------------------------------------------------------
+    // DrawingView.Listener
+    // ------------------------------------------------------------------
+    override fun onDrawCommand(cmd: String) = Link.send(cmd)
+    override fun onMouseCommand(cmd: String) = Link.sendMouse(cmd)
+}

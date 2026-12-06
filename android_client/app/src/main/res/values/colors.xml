@@ -2,4 +2,15 @@
 <resources>
     <color name="black">#FF000000</color>
     <color name="white">#FFFFFFFF</color>
+    <color name="accent">#FF4F7CFF</color>
+    <color name="accent_container">#FF2B3E7A</color>
+    <color name="background">#FF0F1014</color>
+    <color name="surface">#FF16181D</color>
+    <color name="surface_raised">#FF1E2128</color>
+    <color name="toolbar">#E61B1D23</color>
+    <color name="screen_area">#FF1A1C22</color>
+    <color name="text_primary">#FFE8EAF0</color>
+    <color name="text_secondary">#FF9097A6</color>
+    <color name="good">#FF4CCB80</color>
+    <color name="warn">#FFFFB84D</color>
 </resources>

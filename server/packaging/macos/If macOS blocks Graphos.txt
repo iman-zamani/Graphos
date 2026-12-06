@@ -1,0 +1,16 @@
+Installing Graphos
+==================
+
+1. Drag Graphos into the Applications folder.
+2. Open Graphos from Applications.
+
+If macOS says it "cannot verify" Graphos (it is not signed with a paid Apple
+developer certificate):
+  - Open System Settings > Privacy & Security, scroll down, click "Open Anyway",
+  - or run this once in Terminal:
+        xattr -dr com.apple.quarantine /Applications/Graphos.app
+
+The first time you connect a phone, Graphos shows "Grant..." buttons for
+Screen Recording (to show your screen on the phone) and Accessibility (to let
+the phone move the mouse). Each opens the right page in System Settings:
+just switch Graphos on there.

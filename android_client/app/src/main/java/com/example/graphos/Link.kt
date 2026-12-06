@@ -1,0 +1,282 @@
+package com.example.graphos
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
+import java.io.ByteArrayOutputStream
+import java.io.DataInputStream
+import java.io.EOFException
+import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
+import java.net.InetSocketAddress
+import java.net.Socket
+
+/** What the connection needs to know about this phone (implemented by [Prefs]). */
+interface LinkIdentity {
+    val deviceId: String
+    val deviceName: String
+    val previewOn: Boolean
+    fun token(computerId: String): String?
+    fun setToken(computerId: String, token: String)
+    fun clearToken(computerId: String)
+}
+
+/**
+ * The connection to one computer (protocol: see server/src/net.h).
+ *
+ * One persistent TCP socket. A single writer coroutine sends everything in order; it also keeps
+ * the drawing history so that after a dropped connection the computer gets the full drawing back.
+ */
+object Link {
+    sealed interface State {
+        data object Idle : State
+        data class Connecting(val name: String) : State
+        data class Waiting(val name: String) : State
+        data class Connected(val name: String, val screenW: Int, val screenH: Int) : State
+        data class Reconnecting(val name: String) : State
+        data class Failed(val message: String) : State
+    }
+
+    private val _state = MutableStateFlow<State>(State.Idle)
+    val state: StateFlow<State> = _state
+
+    /** Latest screen preview from the computer. */
+    private val _frame = MutableStateFlow<Bitmap?>(null)
+    val frame: StateFlow<Bitmap?> = _frame
+
+    /** Fires when the drawing was cleared on the computer itself. */
+    private val _remoteCleared = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
+    val remoteCleared: SharedFlow<Unit> = _remoteCleared
+
+    var computer: Computer? = null
+        private set
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var job: Job? = null
+    private var outbox = Channel<String>(Channel.UNLIMITED)
+    @Volatile private var preview = true
+
+    private const val CLEAR_HISTORY = "\u0000clear"
+
+    fun connect(context: Context, target: Computer) = connect(Prefs(context), target)
+
+    fun connect(prefs: LinkIdentity, target: Computer) {
+        disconnect()
+        preview = prefs.previewOn
+        computer = target
+        outbox = Channel(Channel.UNLIMITED)
+        val box = outbox
+        job = scope.launch { run(prefs, target, box) }
+    }
+
+    fun disconnect() {
+        job?.cancel()
+        job = null
+        computer = null
+        _frame.value = null
+        _state.value = State.Idle
+    }
+
+    /** Clears a Failed state once the UI has shown it. */
+    fun acknowledge() {
+        if (_state.value is State.Failed) _state.value = State.Idle
+    }
+
+    /** Drawing commands (S/D/M/U/C/Z) are queued even while reconnecting. */
+    fun send(cmd: String) {
+        outbox.trySend(cmd)
+    }
+
+    /** Mouse commands are dropped while not connected: a late click is worse than none. */
+    fun sendMouse(cmd: String) {
+        if (_state.value is State.Connected) outbox.trySend(cmd)
+    }
+
+    fun setPreview(on: Boolean) {
+        preview = on
+        if (!on) _frame.value = null
+        outbox.trySend(if (on) "PV 1" else "PV 0")
+    }
+
+    // ------------------------------------------------------------------
+    private suspend fun run(prefs: LinkIdentity, target: Computer, box: Channel<String>) {
+        val history = ArrayList<String>()
+        var everConnected = false
+        var failures = 0
+        while (currentCoroutineContext().isActive) {
+            val host = Discovery.find(target.id)?.host ?: target.host  // the IP may change
+            _state.value = if (everConnected) State.Reconnecting(target.name) else State.Connecting(target.name)
+            var ended: String? = null
+            try {
+                Socket().use { socket ->
+                    socket.tcpNoDelay = true  // small packets out immediately
+                    socket.connect(InetSocketAddress(host, target.port), 4000)
+                    val out = BufferedOutputStream(socket.getOutputStream(), 64 * 1024)
+                    val input = DataInputStream(BufferedInputStream(socket.getInputStream(), 64 * 1024))
+
+                    val token = prefs.token(target.id) ?: "-"
+                    out.write("HELLO 2 ${prefs.deviceId} $token ${prefs.deviceName}\n".toByteArray())
+                    out.flush()
+
+                    // handshake (waiting for approval can take a while)
+                    var w = 16
+                    var h = 9
+                    while (true) {
+                        val line = readLine(input) ?: throw EOFException()
+                        when {
+                            line == "WAIT" -> _state.value = State.Waiting(target.name)
+                            line.startsWith("OK ") -> {
+                                val p = line.split(" ", limit = 5)
+                                prefs.setToken(target.id, p[1])
+                                w = p.getOrNull(2)?.toIntOrNull() ?: 16
+                                h = p.getOrNull(3)?.toIntOrNull() ?: 9
+                                break
+                            }
+                            line == "DENY" -> {
+                                prefs.clearToken(target.id)
+                                _state.value = State.Failed("${target.name} didn't allow this phone.")
+                                return
+                            }
+                            line == "BUSY" -> {
+                                _state.value = State.Failed("${target.name} is busy with another pairing request. Try again in a moment.")
+                                return
+                            }
+                            else -> throw IOException("unexpected reply")
+                        }
+                    }
+                    everConnected = true
+                    failures = 0
+                    socket.soTimeout = 8000  // the computer answers PING every 2 s
+                    _state.value = State.Connected(target.name, w, h)
+
+                    // resync the computer with our drawing
+                    val sync = StringBuilder("C\n")
+                    for (cmd in history) sync.append(cmd).append('\n')
+                    sync.append(if (preview) "PV 1\n" else "PV 0\n")
+                    out.write(sync.toString().toByteArray())
+                    out.flush()
+
+                    coroutineScope {
+                        launch(Dispatchers.IO) {
+                            try {
+                                ended = readLoop(input, box)
+                            } finally {
+                                socket.close()
+                            }
+                        }
+                        launch {
+                            while (isActive) {
+                                delay(2000)
+                                box.trySend("PING")
+                            }
+                        }
+                        try {
+                            writeLoop(out, box, history)
+                        } finally {
+                            socket.close()
+                        }
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+            }
+            ended?.let {
+                _frame.value = null
+                _state.value = State.Failed(it)
+                return
+            }
+            if (!everConnected && ++failures >= 3) {
+                _state.value = State.Failed("Couldn't reach ${target.name}. Is Graphos open on it, on the same Wi-Fi?")
+                return
+            }
+            delay(1000)
+        }
+    }
+
+    /** Returns a message if the computer ended the session, otherwise throws when the link breaks. */
+    private suspend fun readLoop(input: DataInputStream, box: Channel<String>): String? {
+        while (true) {
+            val line = readLine(input) ?: throw EOFException()
+            when {
+                line.startsWith("FRAME ") -> {
+                    val size = line.split(" ").getOrNull(1)?.toIntOrNull() ?: throw IOException("bad frame")
+                    if (size <= 0 || size > 16 * 1024 * 1024) throw IOException("bad frame size")
+                    val bytes = ByteArray(size)
+                    input.readFully(bytes)
+                    if (preview) BitmapFactory.decodeByteArray(bytes, 0, size)?.let { _frame.value = it }
+                }
+                line == "CLR" -> {
+                    box.trySend(CLEAR_HISTORY)
+                    _remoteCleared.tryEmit(Unit)
+                }
+                line == "BYE" -> return "The computer ended the session."
+                else -> Unit  // PONG etc.: any data resets the read timeout
+            }
+        }
+    }
+
+    private suspend fun writeLoop(out: OutputStream, box: Channel<String>, history: ArrayList<String>) {
+        val batch = StringBuilder()
+        while (true) {
+            var cmd = box.receive()
+            batch.setLength(0)
+            while (true) {
+                if (cmd == CLEAR_HISTORY) {
+                    history.clear()
+                } else {
+                    remember(cmd, history)
+                    batch.append(cmd).append('\n')
+                }
+                cmd = box.tryReceive().getOrNull() ?: break
+            }
+            if (batch.isNotEmpty()) {
+                out.write(batch.toString().toByteArray())
+                out.flush()
+            }
+        }
+    }
+
+    /** Keeps only what is needed to redraw everything after a reconnect. */
+    private fun remember(cmd: String, history: ArrayList<String>) {
+        val isDrawing = cmd.isNotEmpty() && cmd[0] in "SDMUCZ" && (cmd.length == 1 || cmd[1] == ' ')
+        if (!isDrawing) return
+        when (cmd) {
+            "C" -> history.clear()
+            "Z" -> {  // drop the last stroke instead of storing the undo
+                val start = history.indexOfLast { it.startsWith("D ") }
+                if (start >= 0) history.subList(start, history.size).clear()
+            }
+            else -> history.add(cmd)
+        }
+    }
+
+    private fun readLine(input: InputStream): String? {
+        val buf = ByteArrayOutputStream(64)
+        while (true) {
+            val b = input.read()
+            if (b < 0) return if (buf.size() == 0) null else buf.toString("UTF-8")
+            if (b == '\n'.code) return buf.toString("UTF-8")
+            if (buf.size() > 4096) throw IOException("line too long")
+            buf.write(b)
+        }
+    }
+}

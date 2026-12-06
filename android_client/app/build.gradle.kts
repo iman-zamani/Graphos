@@ -8,10 +8,9 @@ android {
     compileSdk = 34
     buildFeatures {
         viewBinding = true
-        dataBinding = true
     }
     defaultConfig {
-        applicationId = "com.example.graphos"
+        applicationId = "io.github.imanzamani.graphos"
         minSdk = 23
         targetSdk = 34
         // CI passes these in; local builds fall back to 1 / "1.0".
@@ -47,6 +46,9 @@ android {
             )
         }
     }
+    testOptions {
+        unitTests.isReturnDefaultValues = true  // android.* calls return defaults in JVM tests
+    }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_1_8
         targetCompatibility = JavaVersion.VERSION_1_8
@@ -63,6 +65,8 @@ dependencies {
     implementation(libs.material)
     implementation(libs.androidx.activity)
     implementation(libs.androidx.constraintlayout)
+    implementation(libs.kotlinx.coroutines.android)
+    implementation(libs.androidx.lifecycle.runtime.ktx)
     testImplementation(libs.junit)
     androidTestImplementation(libs.androidx.junit)
     androidTestImplementation(libs.androidx.espresso.core)
