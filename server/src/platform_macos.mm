@@ -5,6 +5,7 @@
 #import <CoreMedia/CoreMedia.h>
 #import <CoreVideo/CoreVideo.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
+#import <objc/runtime.h>
 
 #include <SFML/OpenGL.hpp>
 
@@ -32,7 +33,8 @@
 namespace platform {
 
 namespace {
-id gActivity = nil;  // keeps App Nap off
+id gActivity = nil;               // keeps App Nap off
+__weak NSWindow* gPanel = nil;    // the control panel window
 
 NSWindow* nsWindow(sf::WindowBase& w) { return (__bridge NSWindow*)w.getSystemHandle(); }
 
@@ -442,6 +444,47 @@ std::unique_ptr<Mouse> createMouse() { return std::make_unique<MacMouse>(); }
 // right page so the user only has to flip one switch.
 // ---------------------------------------------------------------------------
 bool handleCommandLine(int&) { return false; }
+
+// ---------------------------------------------------------------------------
+// Bring the panel back from the Dock. AppKit only restores windows on a Dock click when the
+// app has no visible window - but the drawing overlay counts as one, so nothing happened.
+// ---------------------------------------------------------------------------
+namespace {
+void showPanel() {
+    NSWindow* panel = gPanel;
+    if (!panel) return;
+    [NSApp unhide:nil];
+    if ([panel isMiniaturized]) [panel deminiaturize:nil];
+    [panel makeKeyAndOrderFront:nil];
+    [NSApp activateIgnoringOtherApps:YES];
+}
+
+BOOL reopenHandler(id, SEL, NSApplication*, BOOL) {
+    showPanel();
+    return NO;  // handled
+}
+} // namespace
+
+void registerPanel(sf::Window& window) {
+    gPanel = (__bridge NSWindow*)window.getSystemHandle();
+
+    // Dock icon clicked while Graphos is already running
+    SEL sel = @selector(applicationShouldHandleReopen:hasVisibleWindows:);
+    id delegate = [NSApp delegate];
+    if (delegate && ![delegate respondsToSelector:sel]) {
+        NSString* types = [NSString stringWithFormat:@"%s@:@%s", @encode(BOOL), @encode(BOOL)];
+        class_addMethod([delegate class], sel, reinterpret_cast<IMP>(reopenHandler), types.UTF8String);
+    }
+    // Switching to Graphos (Dock, Cmd+Tab) while its window is minimised or hidden
+    [[NSNotificationCenter defaultCenter] addObserverForName:NSApplicationDidBecomeActiveNotification
+                                                      object:nil
+                                                       queue:[NSOperationQueue mainQueue]
+                                                  usingBlock:^(NSNotification* note) {
+        (void)note;
+        NSWindow* panel = gPanel;
+        if (panel && (![panel isVisible] || [panel isMiniaturized])) showPanel();
+    }];
+}
 FirewallState firewallState() { return FirewallState::Ok; }
 void setupFirewall() {}
 bool needsPermissions() { return true; }

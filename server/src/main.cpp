@@ -279,6 +279,7 @@ int main() {
     io.FontDefault = body;
     if (!ImGui::SFML::UpdateFontTexture()) std::cerr << "Could not build the font texture\n";
     applyTheme(scale);
+    platform::registerPanel(panel);
 
     Canvas canvas;
     if (!canvas.create(screen)) {

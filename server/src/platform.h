@@ -18,6 +18,8 @@ void init();
 // Handles special command-line modes (e.g. the elevated firewall helper on Windows).
 // Returns true if the process should exit afterwards with `exitCode`.
 bool handleCommandLine(int& exitCode);
+// Lets the platform know which window is the control panel (macOS: re-open it from the Dock).
+void registerPanel(sf::Window& window);
 
 std::string computerName();
 // Directory for settings / paired phones; created if missing.

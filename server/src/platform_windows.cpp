@@ -485,6 +485,8 @@ void setupFirewall() {
     }).detach();
 }
 
+void registerPanel(sf::Window&) {}
+
 bool needsPermissions() { return false; }
 bool hasScreenRecordingPermission() { return true; }
 void requestScreenRecordingPermission() {}
