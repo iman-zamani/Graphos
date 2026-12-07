@@ -30,7 +30,8 @@ import kotlin.math.max
  */
 class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs) {
 
-    enum class Tool(val code: Char) { PEN('P'), HIGHLIGHTER('H'), ERASER('E'), POINTER('-') }
+    /** LINE draws one straight line from where the finger went down to where it lifts. */
+    enum class Tool(val code: Char) { PEN('P'), LINE('L'), HIGHLIGHTER('H'), ERASER('E'), POINTER('-') }
 
     /** [width] is a fraction of the computer screen's height. */
     data class Style(val color: Int, val width: Float, val tool: Tool)
@@ -261,8 +262,10 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> startStroke(event.x, event.y)
             MotionEvent.ACTION_MOVE -> {
-                if (current == null) return true
-                for (i in 0 until event.historySize) addPoint(event.getHistoricalX(i), event.getHistoricalY(i))
+                val stroke = current ?: return true
+                if (stroke.style.tool != Tool.LINE) {
+                    for (i in 0 until event.historySize) addPoint(event.getHistoricalX(i), event.getHistoricalY(i))
+                }
                 addPoint(event.x, event.y)
                 buildPath(livePath, current!!.points)
                 invalidate()
@@ -299,6 +302,13 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
     private fun addPoint(x: Float, y: Float) {
         val stroke = current ?: return
         val p = norm(x, y)
+        if (stroke.style.tool == Tool.LINE) {  // keep just the start and the latest end point
+            val end = stroke.points.last()
+            if (hypot((p.x - end.x) * content.width(), (p.y - end.y) * content.height()) < 0.75f) return
+            if (stroke.points.size > 1) stroke.points[1] = p else stroke.points.add(p)
+            listener?.onDrawCommand(fmt('M', p))
+            return
+        }
         val last = stroke.points.last()
         // ignore sub-pixel jitter (in content pixels)
         if (hypot((p.x - last.x) * content.width(), (p.y - last.y) * content.height()) < 0.75f) return

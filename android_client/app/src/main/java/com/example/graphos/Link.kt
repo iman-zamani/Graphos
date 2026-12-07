@@ -274,10 +274,18 @@ object Link {
         }
     }
 
+    private var lineMode = false  // current style is the straight-line pen
+
     /** Keeps only what is needed to redraw everything after a reconnect. */
     private fun remember(cmd: String, history: ArrayList<String>) {
         val isDrawing = cmd.isNotEmpty() && cmd[0] in "SDMUCZ" && (cmd.length == 1 || cmd[1] == ' ')
         if (!isDrawing) return
+        if (cmd.startsWith("S ")) lineMode = cmd.endsWith(" L")
+        // a straight line only needs its latest end point
+        if (lineMode && cmd.startsWith("M ") && history.lastOrNull()?.startsWith("M ") == true) {
+            history[history.size - 1] = cmd
+            return
+        }
         when (cmd) {
             "C" -> history.clear()
             "Z" -> {  // drop the last stroke instead of storing the undo

@@ -3,7 +3,8 @@
 #include <cstdint>
 #include <vector>
 
-enum class Tool : char { Pen = 'P', Highlighter = 'H', Eraser = 'E' };
+// Line: like Pen, but always one straight line from where the pen went down to where it is now.
+enum class Tool : char { Pen = 'P', Highlighter = 'H', Eraser = 'E', Line = 'L' };
 
 struct StrokeStyle {
     sf::Color color = sf::Color::White; // straight (non-premultiplied) RGBA
@@ -78,4 +79,5 @@ private:
     bool m_dirtyAll = false;
     bool m_hasDirty = false;
     sf::FloatRect m_dirty;
+    sf::FloatRect m_lineBounds;  // where the current straight line was drawn last frame
 };

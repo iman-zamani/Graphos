@@ -33,6 +33,14 @@
                 app:icon="@drawable/ic_draw" />
 
             <com.google.android.material.button.MaterialButton
+                android:id="@+id/toolLine"
+                style="@style/Graphos.ToolButton"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:contentDescription="@string/tool_line"
+                app:icon="@drawable/ic_diagonal_line" />
+
+            <com.google.android.material.button.MaterialButton
                 android:id="@+id/toolHighlighter"
                 style="@style/Graphos.ToolButton"
                 android:layout_width="wrap_content"

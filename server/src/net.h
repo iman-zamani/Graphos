@@ -9,8 +9,9 @@
 // Session: one TCP connection (port 5557), text lines in both directions, plus binary JPEG frames.
 //   phone -> desktop
 //     HELLO 2 <deviceId> <token or -> <phone name>     first line
-//     S <rrggbbaa> <width> <P|H|E>   style: colour, width as a fraction of screen height,
-//                                    Pen / Highlighter / Eraser
+//     S <rrggbbaa> <width> <P|H|E|L> style: colour, width as a fraction of screen height,
+//                                    Pen / Highlighter / Eraser / straight Line
+//                                    (a Line stroke is one line from D to the latest M)
 //     D x y | M x y | U              pen down / move / up (x, y in 0..1)
 //     C | Z                          clear / undo last stroke
 //     PV 0|1                         stop / start sending the screen preview

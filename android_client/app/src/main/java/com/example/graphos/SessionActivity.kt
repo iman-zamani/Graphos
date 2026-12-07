@@ -136,6 +136,7 @@ class SessionActivity : AppCompatActivity(), DrawingView.Listener {
     // ------------------------------------------------------------------
     private fun setupToolbar() {
         b.toolPen.setOnClickListener { selectTool(DrawingView.Tool.PEN) }
+        b.toolLine.setOnClickListener { selectTool(DrawingView.Tool.LINE) }
         b.toolHighlighter.setOnClickListener { selectTool(DrawingView.Tool.HIGHLIGHTER) }
         b.toolEraser.setOnClickListener { selectTool(DrawingView.Tool.ERASER) }
         b.toolPointer.setOnClickListener { selectTool(DrawingView.Tool.POINTER) }
@@ -170,7 +171,7 @@ class SessionActivity : AppCompatActivity(), DrawingView.Listener {
             }
             Toast.makeText(this, text, Toast.LENGTH_SHORT).show()
         }
-        for (v in listOf(b.toolPen, b.toolHighlighter, b.toolEraser, b.toolPointer, b.undoButton, b.clearButton,
+        for (v in listOf(b.toolPen, b.toolLine, b.toolHighlighter, b.toolEraser, b.toolPointer, b.undoButton, b.clearButton,
                          b.previewButton, b.modeButton, b.disconnectButton)) {
             TooltipCompat.setTooltipText(v, v.contentDescription)
         }
@@ -180,6 +181,7 @@ class SessionActivity : AppCompatActivity(), DrawingView.Listener {
         prefs.tool = tool
         b.drawing.tool = tool
         b.toolPen.isChecked = tool == DrawingView.Tool.PEN
+        b.toolLine.isChecked = tool == DrawingView.Tool.LINE
         b.toolHighlighter.isChecked = tool == DrawingView.Tool.HIGHLIGHTER
         b.toolEraser.isChecked = tool == DrawingView.Tool.ERASER
         b.toolPointer.isChecked = tool == DrawingView.Tool.POINTER
@@ -195,7 +197,8 @@ class SessionActivity : AppCompatActivity(), DrawingView.Listener {
         val width = prefs.width(tool)
         if (drawingTool) b.drawing.style = DrawingView.Style(color, width / 1080f, tool)
 
-        val showColor = tool == DrawingView.Tool.PEN || tool == DrawingView.Tool.HIGHLIGHTER
+        val showColor = tool == DrawingView.Tool.PEN || tool == DrawingView.Tool.LINE ||
+            tool == DrawingView.Tool.HIGHLIGHTER
         b.colorButton.alpha = if (showColor) 1f else 0.3f
         b.colorButton.isEnabled = showColor
         b.colorDot.color = prefs.color(tool).let { if (tool == DrawingView.Tool.ERASER) Color.WHITE else it }

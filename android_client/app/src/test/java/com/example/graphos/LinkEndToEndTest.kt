@@ -50,6 +50,14 @@ class LinkEndToEndTest {
         Link.send("S ff3b30ff 0.02000 P")
         stroke(listOf(0.2f to 0.2f, 0.8f to 0.2f))
         Link.send("Z")
+        // straight-line pen: wander around, only start -> last point must remain (also after replay)
+        Link.send("S 34c759ff 0.00800 L")
+        Link.send("D 0.20000 0.80000")
+        for (i in 1..30) {
+            Link.send(String.format(java.util.Locale.US, "M %.5f %.5f", 0.2f + i * 0.02f, 0.8f - 0.1f * kotlin.math.sin(i / 3f)))
+        }
+        Link.send("M 0.85000 0.70000")
+        Link.send("U")
         Thread.sleep(800)
         hook("drawn")
 

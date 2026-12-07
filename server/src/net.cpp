@@ -551,7 +551,10 @@ void Server::handleLine(Session& s, const std::string& line) {
         e.type = DrawEvent::Style;
         if (!(in >> hex >> w >> tool) || !parseColor(hex, e.style.color)) return;
         e.style.width = w < 0.f ? 0.f : (w > 0.5f ? 0.5f : w);
-        e.style.tool = tool == "E" ? Tool::Eraser : tool == "H" ? Tool::Highlighter : Tool::Pen;
+        e.style.tool = tool == "E"   ? Tool::Eraser
+                       : tool == "H" ? Tool::Highlighter
+                       : tool == "L" ? Tool::Line
+                                     : Tool::Pen;
         push(e);
     } else if (cmd == "PV") {
         int v = 0;

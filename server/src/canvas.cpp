@@ -139,6 +139,7 @@ void Canvas::penDown(sf::Vector2f p) {
     m_drawing = true;
     m_current = Stroke{m_style, {}};
     m_radius = std::max(m_style.width, 0.5f) / 2.f;
+    m_lineBounds = sf::FloatRect(p.x - m_radius - 2.f, p.y - m_radius - 2.f, 2 * m_radius + 4.f, 2 * m_radius + 4.f);
     addPoint(p);
     m_changed = true;
 }
@@ -146,6 +147,23 @@ void Canvas::penDown(sf::Vector2f p) {
 void Canvas::penMove(sf::Vector2f p) {
     if (!m_drawing) {
         penDown(p);
+        return;
+    }
+    if (m_current.style.tool == Tool::Line) {
+        // Rubber band: redraw the stroke layer as one line from the start to here.
+        const sf::Vector2f start = m_current.points.front();
+        markDirty(m_lineBounds);  // the previous line must disappear
+        m_tris.clear();
+        m_layer.clear(sf::Color::Transparent);
+        m_layer.display();
+        m_current.points.clear();
+        addPoint(start);
+        addPoint(p);
+        finishPoints();
+        const float r = m_radius + 2.f;
+        m_lineBounds = sf::FloatRect(std::min(start.x, p.x) - r, std::min(start.y, p.y) - r,
+                                     std::abs(p.x - start.x) + 2 * r, std::abs(p.y - start.y) + 2 * r);
+        m_changed = true;
         return;
     }
     addPoint(p);
