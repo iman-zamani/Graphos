@@ -8,6 +8,7 @@
 #include <imgui.h>
 
 #include <SFML/Graphics.hpp>
+#include <algorithm>
 #include <chrono>
 #include <cstdarg>
 #include <cstdlib>
@@ -258,8 +259,11 @@ int main() {
     const float scale = platform::uiScale();
     const std::string computer = platform::computerName();
 
-    sf::RenderWindow panel(sf::VideoMode(static_cast<unsigned>(440 * scale), static_cast<unsigned>(660 * scale)),
-                           "Graphos", sf::Style::Titlebar | sf::Style::Close);
+    const unsigned panelW = static_cast<unsigned>(440 * scale), panelH = static_cast<unsigned>(660 * scale);
+    sf::RenderWindow panel(sf::VideoMode(panelW, panelH), "Graphos", sf::Style::Titlebar | sf::Style::Close);
+    // macOS Retina: the size above is in points but SFML reports framebuffer pixels (2x), and
+    // ImGui works in those pixels. Scale fonts and spacing by that ratio so text stays sharp.
+    const float uiScale = scale * std::max(1.f, static_cast<float>(panel.getSize().x) / panelW);
     panel.setFramerateLimit(60);
     if (!ImGui::SFML::Init(panel, false)) {
         std::cerr << "Could not initialise the UI\n";
@@ -271,20 +275,20 @@ int main() {
     ImFont* title = nullptr;
     std::string fontPath = platform::uiFontPath();
     if (!fontPath.empty()) {
-        body = io.Fonts->AddFontFromFileTTF(fontPath.c_str(), 16.f * scale);
-        title = io.Fonts->AddFontFromFileTTF(fontPath.c_str(), 26.f * scale);
+        body = io.Fonts->AddFontFromFileTTF(fontPath.c_str(), 16.f * uiScale);
+        title = io.Fonts->AddFontFromFileTTF(fontPath.c_str(), 26.f * uiScale);
     }
     if (!body || !title) {
         io.Fonts->Clear();
         ImFontConfig cfg;
-        cfg.SizePixels = 13.f * scale;
+        cfg.SizePixels = 13.f * uiScale;
         body = io.Fonts->AddFontDefault(&cfg);
-        cfg.SizePixels = 20.f * scale;
+        cfg.SizePixels = 20.f * uiScale;
         title = io.Fonts->AddFontDefault(&cfg);
     }
     io.FontDefault = body;
     if (!ImGui::SFML::UpdateFontTexture()) std::cerr << "Could not build the font texture\n";
-    applyTheme(scale);
+    applyTheme(uiScale);
     platform::registerPanel(panel);
 
     Canvas canvas;

@@ -15,7 +15,7 @@
     <key>LSMinimumSystemVersion</key>        <string>12.3</string>
     <key>LSApplicationCategoryType</key>     <string>public.app-category.productivity</string>
     <key>NSPrincipalClass</key>              <string>NSApplication</string>
-    <key>NSHighResolutionCapable</key>       <false/>
+    <key>NSHighResolutionCapable</key>       <true/>
     <key>NSLocalNetworkUsageDescription</key>
     <string>Graphos uses your local network to find your phone and receive what you draw.</string>
 </dict>

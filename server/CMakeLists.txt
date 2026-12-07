@@ -28,10 +28,22 @@ set(SFML_BUILD_AUDIO OFF CACHE BOOL "" FORCE)
 set(SFML_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(SFML_BUILD_DOC OFF CACHE BOOL "" FORCE)
 set(SFML_USE_STATIC_STD_LIBS OFF CACHE BOOL "" FORCE)
+# macOS Retina: SFML 2.6's Cocoa backend hard-codes highDpi = NO for windowed windows, so the
+# OpenGL surface is 1x and Retina screens get a blurry upscale whatever Info.plist says
+# (SFML issue #353). Flip the flag when SFML is downloaded. With it on, window sizes are asked
+# for in points while SFML reports framebuffer pixels; main.cpp scales the UI to match.
+set(SFML_PATCH "")
+if(APPLE)
+    set(SFML_PATCH PATCH_COMMAND sed -i.orig
+        -e "/m_highDpi *= *NO/s/NO/YES/"
+        -e "s/highDpi:NO/highDpi:YES/"
+        src/SFML/Window/OSX/SFWindowController.mm)
+endif()
 FetchContent_Declare(sfml
     GIT_REPOSITORY https://github.com/SFML/SFML.git
     GIT_TAG 2.6.2
-    GIT_SHALLOW ON)
+    GIT_SHALLOW ON
+    ${SFML_PATCH})
 
 # Sources only (SOURCE_SUBDIR points nowhere so their CMake projects aren't added);
 # they are compiled straight into our target below.
@@ -48,6 +60,13 @@ FetchContent_Declare(imgui_sfml
     SOURCE_SUBDIR do-not-build)
 
 FetchContent_MakeAvailable(sfml imgui imgui_sfml)
+
+if(APPLE)  # fail loudly instead of shipping a blurry app if the patch above didn't apply
+    file(READ "${sfml_SOURCE_DIR}/src/SFML/Window/OSX/SFWindowController.mm" _sfml_wc)
+    if(_sfml_wc MATCHES "m_highDpi *= *NO" OR _sfml_wc MATCHES "highDpi:NO")
+        message(FATAL_ERROR "SFML Retina patch was not applied to SFWindowController.mm")
+    endif()
+endif()
 
 # ---------------------------------------------------------------------------
 # The app
