@@ -57,10 +57,17 @@ class Prefs(context: Context) : LinkIdentity {
         get() = p.getBoolean("zoom_on", false)
         set(v) = p.edit().putBoolean("zoom_on", v).apply()
 
-    /** 0..1 opacity of the screen preview behind the drawing. */
+    /** 0.05..1 opacity of the screen preview behind the drawing (1 = a full mirror). */
     var previewOpacity: Float
         get() = p.getFloat("preview_opacity", 0.35f)
         set(v) = p.edit().putFloat("preview_opacity", v).apply()
+
+    override val previewSharp: Boolean get() = previewOpacity >= SHARP_PREVIEW
+
+    companion object {
+        /** From this opacity on the computer sends a higher-quality preview. */
+        const val SHARP_PREVIEW = 0.75f
+    }
 
     private fun defaultColor(tool: DrawingView.Tool) = when (tool) {
         DrawingView.Tool.HIGHLIGHTER -> Color.parseColor("#FFD60A")

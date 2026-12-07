@@ -83,10 +83,14 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
             invalidate()
         }
 
+    /** 0.05 (faint) .. 1 (a full mirror of the computer screen). */
     var previewOpacity = 0.35f
         set(value) {
-            field = value
-            previewPaint.alpha = (value * 255).toInt()
+            field = value.coerceIn(0f, 1f)
+            previewPaint.alpha = (field * 255).toInt()
+            // muted colours while faint, true colours as it becomes a mirror
+            val saturation = 0.55f + 0.45f * ((field - 0.35f) / 0.55f).coerceIn(0f, 1f)
+            previewPaint.colorFilter = ColorMatrixColorFilter(ColorMatrix().apply { setSaturation(saturation) })
             invalidate()
         }
 

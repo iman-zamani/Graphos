@@ -34,6 +34,8 @@ interface LinkIdentity {
     val deviceId: String
     val deviceName: String
     val previewOn: Boolean
+    /** The preview is shown (nearly) opaque, so ask for a sharper picture. */
+    val previewSharp: Boolean get() = false
     fun token(computerId: String): String?
     fun setToken(computerId: String, token: String)
     fun clearToken(computerId: String)
@@ -73,6 +75,7 @@ object Link {
     private var job: Job? = null
     private var outbox = Channel<String>(Channel.UNLIMITED)
     @Volatile private var preview = true
+    @Volatile private var sharp = false
 
     private const val CLEAR_HISTORY = "\u0000clear"
 
@@ -85,6 +88,7 @@ object Link {
     fun connect(prefs: LinkIdentity, target: Computer, bind: (Socket, String) -> Unit = { _, _ -> }) {
         stop(sayBye = false)
         preview = prefs.previewOn
+        sharp = prefs.previewSharp
         computer = target
         outbox = Channel(Channel.UNLIMITED)
         val box = outbox
@@ -128,10 +132,18 @@ object Link {
         if (_state.value is State.Connected) outbox.trySend(cmd)
     }
 
-    fun setPreview(on: Boolean) {
+    fun setPreview(on: Boolean, sharp: Boolean = this.sharp) {
+        if (on == preview && sharp == this.sharp) return
         preview = on
+        this.sharp = sharp
         if (!on) _frame.value = null
-        outbox.trySend(if (on) "PV 1" else "PV 0")
+        outbox.trySend(previewCommand())
+    }
+
+    private fun previewCommand() = when {
+        !preview -> "PV 0"
+        sharp -> "PV 2"
+        else -> "PV 1"
     }
 
     // ------------------------------------------------------------------
@@ -189,7 +201,7 @@ object Link {
                     // resync the computer with our drawing
                     val sync = StringBuilder("C\n")
                     for (cmd in history.cmds) sync.append(cmd).append('\n')
-                    sync.append(if (preview) "PV 1\n" else "PV 0\n")
+                    sync.append(previewCommand()).append('\n')
                     out.write(sync.toString().toByteArray())
                     out.flush()
 

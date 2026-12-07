@@ -30,8 +30,10 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.example.graphos.databinding.ActivitySessionBinding
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.google.android.material.materialswitch.MaterialSwitch
 import com.google.android.material.slider.Slider
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 /** Drawing / touchpad screen while connected to a computer. */
 class SessionActivity : AppCompatActivity(), DrawingView.Listener {
@@ -152,16 +154,7 @@ class SessionActivity : AppCompatActivity(), DrawingView.Listener {
                 .setPositiveButton(R.string.clear) { _, _ -> b.drawing.clear() }
                 .show()
         }
-        b.previewButton.setOnClickListener {
-            prefs.previewOn = !prefs.previewOn
-            Link.setPreview(prefs.previewOn)
-            if (!prefs.previewOn) b.drawing.preview = null
-            updatePreviewButton()
-        }
-        b.previewButton.setOnLongClickListener {
-            showOpacity()
-            true
-        }
+        b.previewButton.setOnClickListener { showPreviewSettings() }
         b.zoomButton.setOnClickListener {
             prefs.zoomOn = b.zoomButton.isChecked
             b.drawing.zoomEnabled = prefs.zoomOn
@@ -212,6 +205,13 @@ class SessionActivity : AppCompatActivity(), DrawingView.Listener {
         b.sizeButton.isEnabled = drawingTool
         b.sizeDot.color = Color.WHITE
         b.sizeDot.fraction = (width / 40f).coerceIn(0.15f, 1f)
+    }
+
+    private fun setPreviewOn(on: Boolean) {
+        prefs.previewOn = on
+        Link.setPreview(on, prefs.previewSharp)
+        if (!on) b.drawing.preview = null
+        updatePreviewButton()
     }
 
     private fun updatePreviewButton() {
@@ -329,26 +329,58 @@ class SessionActivity : AppCompatActivity(), DrawingView.Listener {
         popup(b.sizeButton, box)
     }
 
-    private fun showOpacity() {
+    /** Screen preview: on/off, and how visible it is, from faint to a full mirror. */
+    private fun showPreviewSettings() {
+        val white = ContextCompat.getColor(this, R.color.text_primary)
+        val grey = ContextCompat.getColor(this, R.color.text_secondary)
+        val toggle = MaterialSwitch(this).apply {
+            setText(R.string.preview_show)
+            setTextColor(white)
+            isChecked = prefs.previewOn
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            setOnCheckedChangeListener { _, on -> setPreviewOn(on) }
+        }
         val label = TextView(this).apply {
-            setText(R.string.preview_opacity)
-            setTextColor(ContextCompat.getColor(context, R.color.text_secondary))
+            setText(R.string.preview_visibility)
+            setTextColor(grey)
+            setPadding(0, (10 * dp).toInt(), 0, 0)
         }
         val slider = Slider(this).apply {
-            valueFrom = 0.1f
-            valueTo = 0.9f
-            value = prefs.previewOpacity.coerceIn(0.1f, 0.9f)
-            layoutParams = LinearLayout.LayoutParams((240 * dp).toInt(), ViewGroup.LayoutParams.WRAP_CONTENT)
-            setLabelFormatter { "${(it * 100).toInt()}%" }
-            addOnChangeListener { _, v, _ ->
+            valueFrom = 0.05f
+            valueTo = 1f
+            value = prefs.previewOpacity.coerceIn(0.05f, 1f)
+            layoutParams = LinearLayout.LayoutParams((260 * dp).toInt(), ViewGroup.LayoutParams.WRAP_CONTENT)
+            setLabelFormatter { "${(it * 100).roundToInt()}%" }
+            addOnChangeListener { _, v, fromUser ->
                 prefs.previewOpacity = v
                 b.drawing.previewOpacity = v
+                if (fromUser && !prefs.previewOn) toggle.isChecked = true  // moving the knob shows it
+                Link.setPreview(prefs.previewOn, prefs.previewSharp)
             }
+        }
+        val ends = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            val faint = TextView(context).apply {
+                setText(R.string.preview_faint)
+                setTextColor(grey)
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            val mirror = TextView(context).apply {
+                setText(R.string.preview_mirror)
+                setTextColor(grey)
+                gravity = Gravity.END
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            setPadding((16 * dp).toInt(), 0, (16 * dp).toInt(), 0)
+            addView(faint)
+            addView(mirror)
         }
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
+            addView(toggle)
             addView(label)
             addView(slider)
+            addView(ends)
         }
         popup(b.previewButton, box, toRight = false)
     }

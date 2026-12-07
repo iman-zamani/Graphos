@@ -225,6 +225,7 @@ struct Server::Session {
     std::string id, name;
     std::atomic<bool> alive{true};
     std::atomic<bool> wantsPreview{false};
+    std::atomic<bool> sharpPreview{false};  // the phone shows the preview (nearly) opaque
 
     std::mutex m;
     std::condition_variable cv;
@@ -560,6 +561,7 @@ void Server::handleLine(Session& s, const std::string& line) {
         int v = 0;
         in >> v;
         s.wantsPreview = v != 0;
+        s.sharpPreview = v >= 2;
     } else if (cmd == "BYE") {  // the phone disconnected on purpose: clear right away
         push({DrawEvent::Clear});
         s.close();
@@ -590,6 +592,7 @@ void Server::captureLoop() {
     auto idleSince = Clock::now();
     Session* lastSession = nullptr;
     bool lastWant = false;
+    bool lastSharp = false;
     uint64_t lastHash = 0;
 
     for (;;) {
@@ -606,21 +609,23 @@ void Server::captureLoop() {
             continue;
         }
         idleSince = Clock::now();
-        if (s.get() != lastSession || !lastWant) lastHash = 0;  // new viewer: always send a frame
+        const bool sharp = s->sharpPreview;
+        if (s.get() != lastSession || !lastWant || sharp != lastSharp) lastHash = 0;  // always send a fresh frame
+        lastSharp = sharp;
         lastSession = s.get();
         lastWant = true;
 
         auto t0 = Clock::now();
         if (!capture) capture = platform::createScreenCapture();
         platform::Frame frame;
-        bool ok = capture && capture->grab(frame, 1280);
+        bool ok = capture && capture->grab(frame, sharp ? 1920 : 1280);
         if (ok && frame.width > 0) {
             // cheap change detection on a sparse sample of pixels
             uint64_t h = 1469598103934665603ull;
             for (size_t i = 0; i < frame.rgb.size(); i += 97) h = (h ^ frame.rgb[i]) * 1099511628211ull;
             if (h != lastHash) {
                 lastHash = h;
-                auto jpeg = std::make_shared<std::vector<uint8_t>>(encodeJpeg(frame, 60));
+                auto jpeg = std::make_shared<std::vector<uint8_t>>(encodeJpeg(frame, sharp ? 75 : 60));
                 s->offerFrame(jpeg, frame.width, frame.height);
             }
         }

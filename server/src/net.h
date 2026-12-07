@@ -14,7 +14,8 @@
 //                                    (a Line stroke is one line from D to the latest M)
 //     D x y | M x y | U              pen down / move / up (x, y in 0..1)
 //     C | Z                          clear / undo last stroke
-//     PV 0|1                         stop / start sending the screen preview
+//     PV 0|1|2                       stop / start sending the screen preview (2: sharper, for a
+//                                    phone that shows it as a full mirror)
 //     MA x y                         move mouse to (0..1)
 //     MR dx dy                       move mouse by pixels
 //     MB <0|1|2> <0|1>               left/right/middle button up/down
