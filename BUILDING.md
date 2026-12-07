@@ -80,8 +80,9 @@ cd android_client
 
 ### macOS (optional)
 
-Without an Apple Developer account the app is ad-hoc signed: it works, but macOS asks you to confirm the first launch, and after each update you may need to switch Screen Recording / Accessibility off and on again for Graphos. With a paid Apple Developer ID, add these secrets and the workflow signs and notarizes the DMG so it opens with no warning:
-`MACOS_CERTIFICATE_P12_BASE64` (your "Developer ID Application" certificate exported as .p12, base64), `MACOS_CERTIFICATE_PASSWORD`, `MACOS_SIGN_IDENTITY` (e.g. `Developer ID Application: Your Name (TEAMID)`), `APPLE_ID`, `APPLE_TEAM_ID`, `APPLE_APP_PASSWORD` (an app-specific password).
+macOS keeps Screen Recording and Accessibility permission per app *signature*. Without a certificate, CI signs the app ad-hoc with a designated requirement based on the bundle ID (`io.github.iman-zamani.graphos`), so permissions carry over to new versions. macOS still asks you to confirm the first launch ("Open Anyway").
+
+To sign with a certificate instead, add `MACOS_CERTIFICATE_P12_BASE64` (the certificate exported as .p12, base64), `MACOS_CERTIFICATE_PASSWORD` and `MACOS_SIGN_IDENTITY` (its name, e.g. `Developer ID Application: Your Name (TEAMID)`). With a paid Apple Developer ID, also add `APPLE_ID`, `APPLE_TEAM_ID` and `APPLE_APP_PASSWORD` (an app-specific password): the workflow then notarizes the DMG and it opens with no warning at all.
 
 ## Acknowledgments
 

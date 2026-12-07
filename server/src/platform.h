@@ -95,5 +95,8 @@ void requestScreenRecordingPermission();
 bool hasAccessibilityPermission();       // needed to control the mouse
 void requestAccessibilityPermission();
 void relaunch();                         // restart the app (macOS applies screen recording permission on restart)
+// Forget Graphos' Screen Recording + Accessibility entries (e.g. ones made for an older build,
+// which still show as "on" in System Settings but don't count) and ask again.
+void resetPermissions();
 
 } // namespace platform

@@ -54,6 +54,12 @@ Graphos isn't signed with a paid Apple certificate. Open it once via **System Se
 </details>
 
 <details>
+<summary><b>macOS: Graphos is switched on in Screen Recording, but the phone shows no screen</b></summary>
+
+macOS applies Screen Recording only after Graphos restarts: click **Restart Graphos** in its window. If it still shows as missing, the permission belongs to an older copy of Graphos: click **Reset permissions**, switch Graphos on again in System Settings, and restart Graphos.
+</details>
+
+<details>
 <summary><b>Windows says "Windows protected your PC"</b></summary>
 
 Click **More info → Run anyway**. The installer isn't code-signed.

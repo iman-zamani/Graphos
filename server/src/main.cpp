@@ -212,9 +212,15 @@ void drawPanel(sf::RenderWindow& window, Server& server, Config& config, Canvas&
             platform::requestAccessibilityPermission();
         }
         ImGui::PopID();
-        if (ps.askedScreenPermission) {
-            hint("After switching Graphos on in System Settings:");
+        if (!ps.hasScreen || !ps.hasAccessibility || ps.askedScreenPermission) {
+            hint("macOS applies Screen Recording only after Graphos restarts. Already switched on but "
+                 "still missing here? It was allowed for an older version: reset, then switch it on again.");
             if (accentButton("Restart Graphos")) platform::relaunch();
+            ImGui::SameLine();
+            if (ImGui::Button("Reset permissions")) {
+                platform::resetPermissions();
+                ps.askedScreenPermission = true;
+            }
         }
         ImGui::EndChild();
     }
@@ -252,7 +258,7 @@ int main() {
     const float scale = platform::uiScale();
     const std::string computer = platform::computerName();
 
-    sf::RenderWindow panel(sf::VideoMode(static_cast<unsigned>(440 * scale), static_cast<unsigned>(560 * scale)),
+    sf::RenderWindow panel(sf::VideoMode(static_cast<unsigned>(440 * scale), static_cast<unsigned>(660 * scale)),
                            "Graphos", sf::Style::Titlebar | sf::Style::Close);
     panel.setFramerateLimit(60);
     if (!ImGui::SFML::Init(panel, false)) {

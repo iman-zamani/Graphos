@@ -506,6 +506,23 @@ void requestAccessibilityPermission() {
     openUrl("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility");
 }
 
+void resetPermissions() {
+    NSString* bundleId = [[NSBundle mainBundle] bundleIdentifier];
+    if (bundleId.length) {
+        for (NSString* service in @[ @"ScreenCapture", @"Accessibility" ]) {
+            NSTask* task = [[NSTask alloc] init];
+            task.launchPath = @"/usr/bin/tccutil";
+            task.arguments = @[ @"reset", service, bundleId ];
+            @try {
+                [task launch];
+                [task waitUntilExit];
+            } @catch (NSException*) {
+            }
+        }
+    }
+    requestScreenRecordingPermission();  // adds a fresh entry and opens System Settings
+}
+
 void relaunch() {
     NSString* path = [[NSBundle mainBundle] bundlePath];
     if ([path hasSuffix:@".app"]) {

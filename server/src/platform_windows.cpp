@@ -490,5 +490,6 @@ void requestScreenRecordingPermission() {}
 bool hasAccessibilityPermission() { return true; }
 void requestAccessibilityPermission() {}
 void relaunch() {}
+void resetPermissions() {}
 
 } // namespace platform

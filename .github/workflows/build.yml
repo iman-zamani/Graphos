@@ -126,9 +126,19 @@ jobs:
             security import cert.p12 -k build.keychain -P "$MACOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
             security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KC_PASS" build.keychain
             rm cert.p12
-            codesign --force --deep --options runtime --timestamp -s "$MACOS_SIGN_IDENTITY" "$APP"
+            if [ -n "$APPLE_ID" ]; then  # Developer ID + notarization
+              codesign --force --deep --options runtime --timestamp -s "$MACOS_SIGN_IDENTITY" "$APP"
+            else                         # any other certificate, e.g. self-signed
+              codesign --force --deep -s "$MACOS_SIGN_IDENTITY" "$APP"
+            fi
           else
-            codesign --force --deep -s - "$APP"
+            # Ad-hoc signature, but with a designated requirement based on the bundle ID.
+            # macOS stores Screen Recording / Accessibility permission against the app's designated
+            # requirement. Without one, an ad-hoc app is identified by the hash of that exact build,
+            # so every update silently lost the permission (still shown as "on" in System Settings).
+            for f in "$APP"/Contents/Frameworks/*.framework; do [ -e "$f" ] && codesign --force -s - "$f"; done
+            codesign --force -s - -r='=designated => identifier "io.github.iman-zamani.graphos"' "$APP"
+            codesign -d -r- "$APP" 2>&1 | tee /dev/stderr | grep -q 'designated => identifier "io.github.iman-zamani.graphos"'
           fi
           codesign --verify --verbose "$APP"
       - name: Disk image
