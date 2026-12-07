@@ -10,15 +10,24 @@
     android:paddingHorizontal="6dp">
 
     <!-- left: drawing tools -->
-    <FrameLayout
+    <!-- Rails are centred when they fit and scroll on short screens -->
+    <ScrollView
         android:id="@+id/leftRail"
         android:layout_width="wrap_content"
-        android:layout_height="match_parent">
+        android:layout_height="match_parent"
+        android:fillViewport="true"
+        android:overScrollMode="never"
+        android:scrollbars="none">
+
+      <FrameLayout
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content">
 
         <LinearLayout
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_gravity="center_vertical"
+            android:layout_marginVertical="6dp"
             android:background="@drawable/rail_bg"
             android:gravity="center_horizontal"
             android:orientation="vertical"
@@ -98,7 +107,8 @@
                     android:layout_gravity="center" />
             </FrameLayout>
         </LinearLayout>
-    </FrameLayout>
+      </FrameLayout>
+    </ScrollView>
 
     <!-- middle: canvas or touchpad -->
     <FrameLayout
@@ -155,14 +165,22 @@
     </FrameLayout>
 
     <!-- right: actions -->
-    <FrameLayout
+    <ScrollView
         android:layout_width="wrap_content"
-        android:layout_height="match_parent">
+        android:layout_height="match_parent"
+        android:fillViewport="true"
+        android:overScrollMode="never"
+        android:scrollbars="none">
+
+      <FrameLayout
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content">
 
         <LinearLayout
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_gravity="center_vertical"
+            android:layout_marginVertical="6dp"
             android:background="@drawable/rail_bg"
             android:gravity="center_horizontal"
             android:orientation="vertical"
@@ -226,5 +244,6 @@
                 android:contentDescription="@string/disconnect"
                 app:icon="@drawable/ic_logout" />
         </LinearLayout>
-    </FrameLayout>
+      </FrameLayout>
+    </ScrollView>
 </LinearLayout>
