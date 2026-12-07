@@ -82,6 +82,7 @@ jobs:
   desktop-macos:
     needs: version
     strategy:
+      fail-fast: false  # one Mac build failing shouldn't cancel the other
       matrix:
         include:
           - runner: macos-latest     # Apple Silicon
@@ -136,9 +137,15 @@ jobs:
             # macOS stores Screen Recording / Accessibility permission against the app's designated
             # requirement. Without one, an ad-hoc app is identified by the hash of that exact build,
             # so every update silently lost the permission (still shown as "on" in System Settings).
-            for f in "$APP"/Contents/Frameworks/*.framework; do [ -e "$f" ] && codesign --force -s - "$f"; done
-            codesign --force -s - -r='=designated => identifier "io.github.iman-zamani.graphos"' "$APP"
-            codesign -d -r- "$APP" 2>&1 | tee /dev/stderr | grep -q 'designated => identifier "io.github.iman-zamani.graphos"'
+            for f in "$APP"/Contents/Frameworks/*.framework; do
+              if [ -e "$f" ]; then codesign --force -s - "$f"; fi
+            done
+            # Long option + space: with "-r=..." the value would start with "==" (a syntax error).
+            # The leading "=" tells codesign the requirement is given as text.
+            codesign --force -s - --requirements '=designated => identifier "io.github.iman-zamani.graphos"' "$APP"
+            REQ=$(codesign -d -r- "$APP" 2>&1)
+            echo "$REQ"
+            grep -qF 'designated => identifier "io.github.iman-zamani.graphos"' <<< "$REQ"
           fi
           codesign --verify --verbose "$APP"
       - name: Disk image
@@ -176,7 +183,7 @@ jobs:
         working-directory: android_client
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "17"
