@@ -57,6 +57,11 @@ class Prefs(context: Context) : LinkIdentity {
         get() = p.getBoolean("zoom_on", false)
         set(v) = p.edit().putBoolean("zoom_on", v).apply()
 
+    /** Show the left / right click buttons under the touchpad. */
+    var clickButtons: Boolean
+        get() = p.getBoolean("click_buttons", true)
+        set(v) = p.edit().putBoolean("click_buttons", v).apply()
+
     /** 0.05..1 opacity of the screen preview behind the drawing (1 = a full mirror). */
     var previewOpacity: Float
         get() = p.getFloat("preview_opacity", 0.35f)

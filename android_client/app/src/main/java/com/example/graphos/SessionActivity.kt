@@ -75,6 +75,7 @@ class SessionActivity : AppCompatActivity(), DrawingView.Listener {
         b.touchpad.onCommand = { Link.sendMouse(it) }
         holdButton(b.leftClick, 0)
         holdButton(b.rightClick, 1)
+        b.clickButtons.visibility = if (prefs.clickButtons) View.VISIBLE else View.GONE
 
         onBackPressedDispatcher.addCallback(this) {
             if (locked) toast(R.string.still_locked) else leave()
@@ -170,6 +171,7 @@ class SessionActivity : AppCompatActivity(), DrawingView.Listener {
             b.drawing.zoomEnabled = prefs.zoomOn
         }
         b.modeButton.setOnClickListener { setTouchpadMode(!touchpadMode) }
+        b.touchpadSettingsButton.setOnClickListener { showTouchpadSettings() }
         b.disconnectButton.setOnClickListener { leave() }
         b.lockButton.setOnClickListener {
             if (locked) {
@@ -193,7 +195,8 @@ class SessionActivity : AppCompatActivity(), DrawingView.Listener {
             Toast.makeText(this, text, Toast.LENGTH_SHORT).show()
         }
         for (v in listOf(b.toolPen, b.toolLine, b.toolHighlighter, b.toolEraser, b.toolPointer, b.undoButton, b.clearButton,
-                         b.previewButton, b.zoomButton, b.modeButton, b.lockButton, b.disconnectButton)) {
+                         b.previewButton, b.zoomButton, b.touchpadSettingsButton, b.modeButton, b.lockButton,
+                         b.disconnectButton)) {
             TooltipCompat.setTooltipText(v, v.contentDescription)
         }
     }
@@ -276,6 +279,7 @@ class SessionActivity : AppCompatActivity(), DrawingView.Listener {
         for (v in listOf(b.undoButton, b.clearButton, b.previewButton, b.zoomButton)) {
             v.visibility = if (on) View.GONE else View.VISIBLE
         }
+        b.touchpadSettingsButton.visibility = if (on) View.VISIBLE else View.GONE
         b.modeButton.setIconResource(if (on) R.drawable.ic_draw else R.drawable.ic_touchpad_mouse)
         b.modeButton.contentDescription = getString(if (on) R.string.drawing else R.string.touchpad)
         TooltipCompat.setTooltipText(b.modeButton, b.modeButton.contentDescription)
@@ -433,6 +437,30 @@ class SessionActivity : AppCompatActivity(), DrawingView.Listener {
             addView(ends)
         }
         popup(b.previewButton, box, toRight = false)
+    }
+
+    private fun showTouchpadSettings() {
+        val toggle = MaterialSwitch(this).apply {
+            setText(R.string.click_buttons)
+            setTextColor(ContextCompat.getColor(context, R.color.text_primary))
+            isChecked = prefs.clickButtons
+            layoutParams = LinearLayout.LayoutParams((280 * dp).toInt(), ViewGroup.LayoutParams.WRAP_CONTENT)
+            setOnCheckedChangeListener { _, on ->
+                prefs.clickButtons = on
+                b.clickButtons.visibility = if (on) View.VISIBLE else View.GONE
+            }
+        }
+        val detail = TextView(this).apply {
+            setText(R.string.click_buttons_detail)
+            setTextColor(ContextCompat.getColor(context, R.color.text_secondary))
+            layoutParams = LinearLayout.LayoutParams((280 * dp).toInt(), ViewGroup.LayoutParams.WRAP_CONTENT)
+        }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(toggle)
+            addView(detail)
+        }
+        popup(b.touchpadSettingsButton, box, toRight = false)
     }
 
     // ------------------------------------------------------------------
