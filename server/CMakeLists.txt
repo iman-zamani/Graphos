@@ -30,13 +30,15 @@ set(SFML_BUILD_DOC OFF CACHE BOOL "" FORCE)
 set(SFML_USE_STATIC_STD_LIBS OFF CACHE BOOL "" FORCE)
 # macOS Retina: SFML 2.6's Cocoa backend hard-codes highDpi = NO for windowed windows, so the
 # OpenGL surface is 1x and Retina screens get a blurry upscale whatever Info.plist says
-# (SFML issue #353). Flip the flag when SFML is downloaded. With it on, window sizes are asked
-# for in points while SFML reports framebuffer pixels; main.cpp scales the UI to match.
+# (SFML issue #353). When SFML is downloaded, patch it so that windows WITH a title bar (the
+# control panel) get a Retina surface, and borderless ones (the full-screen drawing overlay)
+# keep the 1x surface: at Retina size the overlay has 4x the pixels to redraw on every pen
+# move, which made drawing visibly less smooth. In a Retina window, sizes are asked for in
+# points while SFML reports framebuffer pixels; main.cpp scales the UI to match.
+# The sed program is in a file of its own so that CMake doesn't touch its ; and \ characters.
 set(SFML_PATCH "")
 if(APPLE)
-    set(SFML_PATCH PATCH_COMMAND sed -i.orig
-        -e "/m_highDpi *= *NO/s/NO/YES/"
-        -e "s/highDpi:NO/highDpi:YES/"
+    set(SFML_PATCH PATCH_COMMAND sed -i.orig -f "${CMAKE_CURRENT_SOURCE_DIR}/cmake/sfml-retina.sed"
         src/SFML/Window/OSX/SFWindowController.mm)
 endif()
 FetchContent_Declare(sfml
@@ -63,7 +65,7 @@ FetchContent_MakeAvailable(sfml imgui imgui_sfml)
 
 if(APPLE)  # fail loudly instead of shipping a blurry app if the patch above didn't apply
     file(READ "${sfml_SOURCE_DIR}/src/SFML/Window/OSX/SFWindowController.mm" _sfml_wc)
-    if(_sfml_wc MATCHES "m_highDpi *= *NO" OR _sfml_wc MATCHES "highDpi:NO")
+    if(NOT _sfml_wc MATCHES "m_highDpi = \\(style & sf::Style::Titlebar\\) \\? YES : NO;")
         message(FATAL_ERROR "SFML Retina patch was not applied to SFWindowController.mm")
     endif()
 endif()

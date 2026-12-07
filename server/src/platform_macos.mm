@@ -105,8 +105,9 @@ public:
         m_size = {static_cast<unsigned>(frame.size.width), static_cast<unsigned>(frame.size.height)};
         m_window.create(sf::VideoMode(m_size.x, m_size.y), "Graphos overlay", sf::Style::None);
         m_window.setVerticalSyncEnabled(false);
-        // With Retina rendering on, SFML reports the framebuffer in pixels (2x the points asked
-        // for). Draw in those pixels: the canvas then has full Retina resolution.
+        // Borderless windows keep a 1x (point-sized) OpenGL surface (see cmake/sfml-retina.sed):
+        // a Retina-sized canvas has 4x the pixels to redraw on every pen move, which costs
+        // smoothness. getSize() is in the surface's units, which is what the canvas must match.
         m_size = m_window.getSize();
 
         NSWindow* w = nsWindow(m_window);
