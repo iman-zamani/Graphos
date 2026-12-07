@@ -244,6 +244,14 @@
                 app:icon="@drawable/ic_touchpad_mouse" />
 
             <com.google.android.material.button.MaterialButton
+                android:id="@+id/lockButton"
+                style="@style/Graphos.ToolButton"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:contentDescription="@string/lock"
+                app:icon="@drawable/ic_lock_open" />
+
+            <com.google.android.material.button.MaterialButton
                 android:id="@+id/disconnectButton"
                 style="@style/Graphos.ToolButton"
                 android:layout_width="wrap_content"

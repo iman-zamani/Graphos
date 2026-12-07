@@ -34,4 +34,9 @@
     <string name="zoom">Zoom (pinch with two fingers)</string>
     <string name="zoom_hint">Pinch to zoom · drag with two fingers to move</string>
     <string name="zoom_reset">Reset</string>
+    <string name="lock">Lock (Back and Home won\'t leave Graphos)</string>
+    <string name="unlock">Locked · hold to unlock</string>
+    <string name="locked_now">Locked. Back and Home won\'t leave Graphos. Hold the lock to unlock.</string>
+    <string name="still_locked">Locked. Hold the lock button to unlock.</string>
+    <string name="unlocked">Unlocked</string>
 </resources>

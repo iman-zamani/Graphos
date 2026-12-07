@@ -1,6 +1,7 @@
 package com.example.graphos
 
 import android.annotation.SuppressLint
+import android.app.ActivityManager
 import android.content.Context
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
@@ -41,6 +42,7 @@ class SessionActivity : AppCompatActivity(), DrawingView.Listener {
     private lateinit var prefs: Prefs
     private var wifiLock: WifiManager.WifiLock? = null
     private var touchpadMode = false
+    private var locked = false
     private val dp by lazy { resources.displayMetrics.density }
 
     private val palette = intArrayOf(
@@ -74,7 +76,9 @@ class SessionActivity : AppCompatActivity(), DrawingView.Listener {
         holdButton(b.leftClick, 0)
         holdButton(b.rightClick, 1)
 
-        onBackPressedDispatcher.addCallback(this) { leave() }
+        onBackPressedDispatcher.addCallback(this) {
+            if (locked) toast(R.string.still_locked) else leave()
+        }
 
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -108,6 +112,11 @@ class SessionActivity : AppCompatActivity(), DrawingView.Listener {
         }
     }
 
+    override fun onDestroy() {
+        super.onDestroy()
+        if (locked) unpin()
+    }
+
     override fun onPause() {
         super.onPause()
         wifiLock?.release()
@@ -122,6 +131,7 @@ class SessionActivity : AppCompatActivity(), DrawingView.Listener {
                 R.color.good
             }
             is Link.State.Failed, Link.State.Idle -> {
+                if (locked) unpin()  // otherwise the computer list would stay pinned
                 finish()
                 return
             }
@@ -161,6 +171,18 @@ class SessionActivity : AppCompatActivity(), DrawingView.Listener {
         }
         b.modeButton.setOnClickListener { setTouchpadMode(!touchpadMode) }
         b.disconnectButton.setOnClickListener { leave() }
+        b.lockButton.setOnClickListener {
+            if (locked) {
+                b.lockButton.isChecked = true  // a tap doesn't unlock: hold it
+                toast(R.string.still_locked)
+            } else {
+                setLocked(true)
+            }
+        }
+        b.lockButton.setOnLongClickListener {
+            if (locked) setLocked(false)
+            locked.not()
+        }
         b.statusDot.setOnClickListener {
             val s = Link.state.value
             val text = when (s) {
@@ -171,10 +193,38 @@ class SessionActivity : AppCompatActivity(), DrawingView.Listener {
             Toast.makeText(this, text, Toast.LENGTH_SHORT).show()
         }
         for (v in listOf(b.toolPen, b.toolLine, b.toolHighlighter, b.toolEraser, b.toolPointer, b.undoButton, b.clearButton,
-                         b.previewButton, b.zoomButton, b.modeButton, b.disconnectButton)) {
+                         b.previewButton, b.zoomButton, b.modeButton, b.lockButton, b.disconnectButton)) {
             TooltipCompat.setTooltipText(v, v.contentDescription)
         }
     }
+
+    /**
+     * Locked: Back does nothing and Disconnect is off, and the app is pinned so that Home and
+     * Recents don't leave it either (Android asks to confirm pinning). Holding the lock unlocks.
+     */
+    private fun setLocked(on: Boolean) {
+        locked = on
+        b.lockButton.isChecked = on
+        b.lockButton.setIconResource(if (on) R.drawable.ic_lock else R.drawable.ic_lock_open)
+        b.lockButton.contentDescription = getString(if (on) R.string.unlock else R.string.lock)
+        TooltipCompat.setTooltipText(b.lockButton, b.lockButton.contentDescription)
+        b.disconnectButton.isEnabled = !on
+        b.disconnectButton.alpha = if (on) 0.3f else 1f
+        if (on) {
+            runCatching { startLockTask() }
+            toast(R.string.locked_now)
+        } else {
+            unpin()
+            toast(R.string.unlocked)
+        }
+    }
+
+    private fun unpin() {
+        val am = getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+        if (am.lockTaskModeState != ActivityManager.LOCK_TASK_MODE_NONE) runCatching { stopLockTask() }
+    }
+
+    private fun toast(text: Int) = Toast.makeText(this, text, Toast.LENGTH_SHORT).show()
 
     private fun selectTool(tool: DrawingView.Tool) {
         prefs.tool = tool
