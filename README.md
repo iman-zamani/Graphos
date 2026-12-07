@@ -20,9 +20,10 @@
 ## What you can do
 
 - **Draw on top of anything.** Pen, straight-line pen, highlighter and eraser in 10 colours, over every window, including full-screen slides and Zoom or Teams calls (your audience sees it too).
-- **See where you're drawing.** The phone shows a faint live copy of your screen behind the canvas. Dim it or switch it off.
+- **See where you're drawing.** The phone shows a live copy of your screen behind the canvas. Turn the knob from faint to a full mirror, or switch it off.
 - **Zoom in for precision.** Turn on zoom and pinch with two fingers to write neatly even on a small phone; one finger keeps drawing.
-- **Control the mouse.** Tap anywhere with the pointer tool to click it, or switch the phone into a touchpad.
+- **Control the mouse.** Tap anywhere with the pointer tool to click it, or switch the phone into a touchpad with the usual gestures: two fingers to scroll, pinch to zoom, three or four fingers to switch Spaces, desktops and apps. The click buttons are optional.
+- **Lock it while you present.** The lock stops Back, Home and Disconnect from ending the session by accident.
 - **No setup.** The phone finds your computer on the Wi-Fi. Approve it once; it reconnects by itself. Drawings disappear when the phone disconnects.
 
 <p align="center">
@@ -55,7 +56,7 @@
 <details>
 <summary><b>macOS says it can't verify Graphos</b></summary>
 
-Graphos isn't signed with a paid Apple certificate. Open it once via **System Settings → Privacy & Security → Open Anyway**. Then use the **Grant…** buttons in the Graphos window: *Screen Recording* (screen preview on the phone) and *Accessibility* (mouse control).
+Graphos isn't signed with a paid Apple certificate. Open it once via **System Settings → Privacy & Security → Open Anyway**. Then use the **Grant…** buttons in the Graphos window: *Screen Recording* (screen preview on the phone) and *Accessibility* (mouse control and touchpad gestures).
 </details>
 
 <details>
