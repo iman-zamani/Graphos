@@ -58,6 +58,12 @@ class LinkEndToEndTest {
         }
         Link.send("M 0.85000 0.70000")
         Link.send("U")
+        // clear, then draw without repeating the (unchanged) style: it must survive the restart
+        Link.send("C")
+        Link.send("S 0a84ffff 0.03000 P")
+        stroke(listOf(0.1f to 0.3f, 0.5f to 0.3f))
+        Link.send("C")
+        stroke(listOf(0.1f to 0.5f, 0.9f to 0.5f))
         Thread.sleep(800)
         hook("drawn")
 

@@ -136,7 +136,7 @@ object Link {
 
     // ------------------------------------------------------------------
     private suspend fun run(prefs: LinkIdentity, target: Computer, box: Channel<String>, bind: (Socket, String) -> Unit) {
-        val history = ArrayList<String>()
+        val history = History()
         var everConnected = false
         var failures = 0
         while (currentCoroutineContext().isActive) {
@@ -188,7 +188,7 @@ object Link {
 
                     // resync the computer with our drawing
                     val sync = StringBuilder("C\n")
-                    for (cmd in history) sync.append(cmd).append('\n')
+                    for (cmd in history.cmds) sync.append(cmd).append('\n')
                     sync.append(if (preview) "PV 1\n" else "PV 0\n")
                     out.write(sync.toString().toByteArray())
                     out.flush()
@@ -253,7 +253,7 @@ object Link {
         }
     }
 
-    private suspend fun writeLoop(out: OutputStream, box: Channel<String>, history: ArrayList<String>) {
+    private suspend fun writeLoop(out: OutputStream, box: Channel<String>, history: History) {
         val batch = StringBuilder()
         while (true) {
             var cmd = box.receive()
@@ -262,7 +262,7 @@ object Link {
                 if (cmd == CLEAR_HISTORY) {
                     history.clear()
                 } else {
-                    remember(cmd, history)
+                    history.remember(cmd)
                     batch.append(cmd).append('\n')
                 }
                 cmd = box.tryReceive().getOrNull() ?: break
@@ -274,25 +274,37 @@ object Link {
         }
     }
 
-    private var lineMode = false  // current style is the straight-line pen
+    /**
+     * What is needed to redraw everything after a reconnect: the drawing commands since the last
+     * clear, always starting with the pen style in use (the phone only sends a style when it
+     * changes, so a clear must not forget it).
+     */
+    internal class History {
+        val cmds = ArrayList<String>()
+        private var style: String? = null
 
-    /** Keeps only what is needed to redraw everything after a reconnect. */
-    private fun remember(cmd: String, history: ArrayList<String>) {
-        val isDrawing = cmd.isNotEmpty() && cmd[0] in "SDMUCZ" && (cmd.length == 1 || cmd[1] == ' ')
-        if (!isDrawing) return
-        if (cmd.startsWith("S ")) lineMode = cmd.endsWith(" L")
-        // a straight line only needs its latest end point
-        if (lineMode && cmd.startsWith("M ") && history.lastOrNull()?.startsWith("M ") == true) {
-            history[history.size - 1] = cmd
-            return
+        fun clear() {
+            cmds.clear()
+            style?.let { cmds.add(it) }
         }
-        when (cmd) {
-            "C" -> history.clear()
-            "Z" -> {  // drop the last stroke instead of storing the undo
-                val start = history.indexOfLast { it.startsWith("D ") }
-                if (start >= 0) history.subList(start, history.size).clear()
+
+        fun remember(cmd: String) {
+            val isDrawing = cmd.isNotEmpty() && cmd[0] in "SDMUCZ" && (cmd.length == 1 || cmd[1] == ' ')
+            if (!isDrawing) return
+            if (cmd.startsWith("S ")) style = cmd
+            // a straight line only needs its latest end point
+            if (style?.endsWith(" L") == true && cmd.startsWith("M ") && cmds.lastOrNull()?.startsWith("M ") == true) {
+                cmds[cmds.size - 1] = cmd
+                return
             }
-            else -> history.add(cmd)
+            when (cmd) {
+                "C" -> clear()
+                "Z" -> {  // drop the last stroke instead of storing the undo
+                    val start = cmds.indexOfLast { it.startsWith("D ") }
+                    if (start >= 0) cmds.subList(start, cmds.size).clear()
+                }
+                else -> cmds.add(cmd)
+            }
         }
     }
 
