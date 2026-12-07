@@ -27,6 +27,11 @@
     <string name="disconnect">Disconnect</string>
     <string name="left_click">Left click</string>
     <string name="right_click">Right click</string>
+    <string name="touchpad_hint">Move with one finger · tap to click · hold, then move to drag\nTwo fingers: scroll · pinch to zoom · tap for right click\nThree or four fingers: swipe for Spaces, desktops and apps · three-finger tap for middle click</string>
+    <string name="gesture_zoom_in">Zoom in</string>
+    <string name="gesture_zoom_out">Zoom out</string>
+    <string name="gesture_swipe">%1$d fingers %2$s</string>
+    <string name="gesture_middle_click">Middle click</string>
     <string name="preview_show">Show my screen</string>
     <string name="preview_visibility">How visible</string>
     <string name="preview_faint">Faint</string>

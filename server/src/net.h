@@ -20,6 +20,9 @@
 //     MR dx dy                       move mouse by pixels
 //     MB <0|1|2> <0|1>               left/right/middle button up/down
 //     MW dx dy                       scroll by pixels (+dy: content moves down)
+//     MG <3|4> <L|R|U|D>             three/four-finger swipe (the way the fingers moved); the
+//                                    computer does what its own touchpad does for that swipe
+//     MZ <steps>                     pinch: zoom in (+) or out (-) by steps, like Ctrl/Cmd +/-
 //     PING
 //     BYE                            leaving: the drawing is cleared (also 3 s after a dropped link)
 //   desktop -> phone

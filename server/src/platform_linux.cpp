@@ -10,8 +10,11 @@
 #include <X11/extensions/Xrandr.h>
 #include <X11/extensions/XTest.h>
 #include <X11/extensions/shape.h>
+#include <X11/keysym.h>
 
 #include <chrono>
+#include <initializer_list>
+#include <iterator>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -356,8 +359,43 @@ public:
         clicks(m_sx, 6, 7);  // content moves right = wheel left (button 6)
         XFlush(m_dpy);
     }
+    // Desktop shortcuts shared by GNOME, Cinnamon, Xfce and MATE (KDE: overview and show desktop):
+    //   left/right = previous/next workspace, up = overview (Super), down = show desktop
+    void swipe(int /*fingers*/, Swipe dir) override {
+        std::lock_guard<std::mutex> l(m_mutex);
+        if (!m_dpy) return;
+        switch (dir) {
+            case Swipe::Up: chord({}, XK_Super_L); break;
+            case Swipe::Down: chord({XK_Super_L}, XK_d); break;
+            case Swipe::Left: chord({XK_Control_L, XK_Alt_L}, XK_Right); break;  // fingers left = next workspace
+            case Swipe::Right: chord({XK_Control_L, XK_Alt_L}, XK_Left); break;
+        }
+    }
+    void zoom(int steps) override {  // Ctrl + wheel
+        std::lock_guard<std::mutex> l(m_mutex);
+        if (!m_dpy) return;
+        KeyCode ctrl = XKeysymToKeycode(m_dpy, XK_Control_L);
+        XTestFakeKeyEvent(m_dpy, ctrl, True, 0);
+        for (int i = 0; i < std::abs(steps); ++i) {
+            unsigned btn = steps > 0 ? 4 : 5;
+            XTestFakeButtonEvent(m_dpy, btn, True, 0);
+            XTestFakeButtonEvent(m_dpy, btn, False, 0);
+        }
+        XTestFakeKeyEvent(m_dpy, ctrl, False, 0);
+        XFlush(m_dpy);
+    }
 
 private:
+    void chord(std::initializer_list<KeySym> mods, KeySym key) {
+        for (KeySym m : mods) XTestFakeKeyEvent(m_dpy, XKeysymToKeycode(m_dpy, m), True, 0);
+        KeyCode k = XKeysymToKeycode(m_dpy, key);
+        XTestFakeKeyEvent(m_dpy, k, True, 0);
+        XTestFakeKeyEvent(m_dpy, k, False, 0);
+        for (auto it = std::rbegin(mods); it != std::rend(mods); ++it)
+            XTestFakeKeyEvent(m_dpy, XKeysymToKeycode(m_dpy, *it), False, 0);
+        XFlush(m_dpy);
+    }
+
     std::mutex m_mutex;
     Display* m_dpy = nullptr;
     float m_fx = 0, m_fy = 0, m_sx = 0, m_sy = 0;

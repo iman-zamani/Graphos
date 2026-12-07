@@ -70,6 +70,7 @@ std::unique_ptr<ScreenCapture> createScreenCapture();
 // Safe to call from any thread.
 // ---------------------------------------------------------------------------
 enum class Button { Left = 0, Right = 1, Middle = 2 };
+enum class Swipe { Left, Right, Up, Down };  // the direction the fingers moved
 class Mouse {
 public:
     virtual ~Mouse() = default;
@@ -77,6 +78,11 @@ public:
     virtual void moveBy(float dx, float dy) = 0;           // screen pixels
     virtual void button(Button b, bool down) = 0;
     virtual void scroll(float dx, float dy) = 0;           // pixels; +dy = content moves down
+    // A three- or four-finger swipe: does what this OS's own touchpad does for it
+    // (switch Spaces / desktops / apps, Mission Control / Task View, ...) via its keyboard shortcut.
+    virtual void swipe(int fingers, Swipe dir) = 0;
+    // Pinch: zoom the app under the pointer by `steps` (+ in, - out), like Ctrl/Cmd + and -.
+    virtual void zoom(int steps) = 0;
 };
 std::unique_ptr<Mouse> createMouse();
 

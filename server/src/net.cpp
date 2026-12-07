@@ -576,6 +576,19 @@ void Server::handleLine(Session& s, const std::string& line) {
             m_mouse->moveBy(a, b);
         } else if (cmd == "MW" && (in >> a >> b)) {
             m_mouse->scroll(a, b);
+        } else if (cmd == "MG") {
+            int fingers = 0;
+            std::string dir;
+            if (!(in >> fingers >> dir) || fingers < 3 || dir.size() != 1) return;
+            const char d = dir[0];
+            if (d != 'L' && d != 'R' && d != 'U' && d != 'D') return;
+            m_mouse->swipe(std::min(fingers, 4), d == 'L' ? platform::Swipe::Left
+                                                 : d == 'R' ? platform::Swipe::Right
+                                                 : d == 'U' ? platform::Swipe::Up
+                                                            : platform::Swipe::Down);
+        } else if (cmd == "MZ") {
+            int steps = 0;
+            if ((in >> steps) && steps != 0) m_mouse->zoom(std::clamp(steps, -5, 5));
         } else if (cmd == "MB") {
             int button = 0, down = 0;
             if ((in >> button >> down) && button >= 0 && button <= 2)

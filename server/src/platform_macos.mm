@@ -14,6 +14,8 @@
 #include "platform.h"
 
 #include <algorithm>
+#include <initializer_list>
+#include <iterator>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -353,6 +355,10 @@ std::unique_ptr<ScreenCapture> createScreenCapture() { return std::make_unique<S
 // ---------------------------------------------------------------------------
 // Mouse via CGEvent (needs the Accessibility permission).
 // ---------------------------------------------------------------------------
+// Virtual key codes (the kVK_ values from Carbon's Events.h, which we don't otherwise need).
+constexpr CGKeyCode kKeyControl = 0x3B, kKeyCommand = 0x37, kKeyEqual = 0x18, kKeyMinus = 0x1B;
+constexpr CGKeyCode kKeyLeft = 0x7B, kKeyRight = 0x7C, kKeyDown = 0x7D, kKeyUp = 0x7E;
+
 class MacMouse : public Mouse {
 public:
     void moveTo(float nx, float ny) override {
@@ -407,8 +413,49 @@ public:
         CGEventPost(kCGHIDEventTap, e);
         CFRelease(e);
     }
+    // macOS trackpad defaults, via the Mission Control shortcuts:
+    //   left/right = next/previous Space (or full-screen app), up = Mission Control,
+    //   down = App Exposé (windows of the current app)
+    void swipe(int /*fingers*/, Swipe dir) override {
+        std::lock_guard<std::mutex> l(m_mutex);
+        CGKeyCode arrow = dir == Swipe::Left    ? kKeyRight  // fingers left = the Space on the right
+                          : dir == Swipe::Right ? kKeyLeft
+                          : dir == Swipe::Up    ? kKeyUp
+                                                : kKeyDown;
+        // arrow keys carry the fn and keypad flags; Mission Control ignores them otherwise
+        chord({{kKeyControl, kCGEventFlagMaskControl}}, arrow, kCGEventFlagMaskSecondaryFn | kCGEventFlagMaskNumericPad);
+    }
+    void zoom(int steps) override {  // Cmd + / Cmd -
+        std::lock_guard<std::mutex> l(m_mutex);
+        for (int i = 0; i < std::abs(steps); ++i)
+            chord({{kKeyCommand, kCGEventFlagMaskCommand}}, steps > 0 ? kKeyEqual : kKeyMinus, 0);
+    }
 
 private:
+    struct Modifier {
+        CGKeyCode key;
+        CGEventFlags flag;
+    };
+    static void postKey(CGKeyCode key, bool down, CGEventFlags flags) {
+        CGEventRef e = CGEventCreateKeyboardEvent(nullptr, key, down);
+        CGEventSetFlags(e, flags);
+        CGEventPost(kCGHIDEventTap, e);
+        CFRelease(e);
+    }
+    // Real modifier key presses around the key (a flag alone can leave e.g. the app switcher open).
+    static void chord(std::initializer_list<Modifier> mods, CGKeyCode key, CGEventFlags keyFlags) {
+        CGEventFlags flags = 0;
+        for (const Modifier& m : mods) {
+            flags |= m.flag;
+            postKey(m.key, true, flags);
+        }
+        postKey(key, true, flags | keyFlags);
+        postKey(key, false, flags | keyFlags);
+        for (auto it = std::rbegin(mods); it != std::rend(mods); ++it) {
+            flags &= ~it->flag;
+            postKey(it->key, false, flags);
+        }
+    }
     static CGPoint current() {
         CGEventRef e = CGEventCreate(nullptr);
         CGPoint p = CGEventGetLocation(e);

@@ -18,6 +18,9 @@
 #include <cstring>
 #include <filesystem>
 #include <mutex>
+#include <initializer_list>
+#include <iterator>
+#include <vector>
 
 
 namespace platform {
@@ -342,8 +345,59 @@ public:
         if (iy) send(MOUSEEVENTF_WHEEL, 0, 0, iy);  // positive = wheel away from user = content moves down
         if (ix) send(MOUSEEVENTF_HWHEEL, 0, 0, ix);
     }
+    // Windows precision touchpad defaults:
+    //   3 fingers: up = Task View, down = show desktop, left/right = switch apps
+    //   4 fingers: up/down as above, left/right = switch virtual desktops
+    void swipe(int fingers, Swipe dir) override {
+        switch (dir) {
+            case Swipe::Up: chord({VK_LWIN}, VK_TAB); break;
+            case Swipe::Down: chord({VK_LWIN}, 'D'); break;
+            case Swipe::Left:
+            case Swipe::Right:
+                if (fingers >= 4) chord({VK_LWIN, VK_LCONTROL}, dir == Swipe::Left ? VK_RIGHT : VK_LEFT);  // fingers left = next desktop
+                else chord({VK_LMENU}, VK_TAB);
+                break;
+        }
+    }
+    // Ctrl + mouse wheel: what Windows itself sends to apps for a touchpad pinch.
+    void zoom(int steps) override {
+        std::vector<INPUT> in;
+        in.push_back(keyInput(VK_LCONTROL, true));
+        for (int i = 0; i < std::abs(steps); ++i) {
+            INPUT w{};
+            w.type = INPUT_MOUSE;
+            w.mi.dwFlags = MOUSEEVENTF_WHEEL;
+            w.mi.mouseData = static_cast<DWORD>(steps > 0 ? WHEEL_DELTA : -WHEEL_DELTA);
+            in.push_back(w);
+        }
+        in.push_back(keyInput(VK_LCONTROL, false));
+        SendInput(static_cast<UINT>(in.size()), in.data(), sizeof(INPUT));
+    }
 
 private:
+    static INPUT keyInput(WORD vk, bool down) {
+        INPUT in{};
+        in.type = INPUT_KEYBOARD;
+        in.ki.wVk = vk;
+        in.ki.wScan = static_cast<WORD>(MapVirtualKeyW(vk, MAPVK_VK_TO_VSC));
+        in.ki.dwFlags = down ? 0 : KEYEVENTF_KEYUP;
+        switch (vk) {  // keys that need the "extended" flag (or Windows reads them as the number pad)
+            case VK_LEFT: case VK_RIGHT: case VK_UP: case VK_DOWN: case VK_LWIN: case VK_RWIN:
+                in.ki.dwFlags |= KEYEVENTF_EXTENDEDKEY;
+                break;
+            default: break;
+        }
+        return in;
+    }
+    // Press the modifiers, tap the key, release the modifiers, as one atomic input.
+    static void chord(std::initializer_list<WORD> mods, WORD key) {
+        std::vector<INPUT> in;
+        for (WORD m : mods) in.push_back(keyInput(m, true));
+        in.push_back(keyInput(key, true));
+        in.push_back(keyInput(key, false));
+        for (auto it = std::rbegin(mods); it != std::rend(mods); ++it) in.push_back(keyInput(*it, false));
+        SendInput(static_cast<UINT>(in.size()), in.data(), sizeof(INPUT));
+    }
     static void send(DWORD flags, LONG x, LONG y, int data) {
         INPUT in{};
         in.type = INPUT_MOUSE;
