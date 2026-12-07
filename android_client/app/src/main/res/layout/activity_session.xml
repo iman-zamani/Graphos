@@ -220,6 +220,14 @@
                 android:contentDescription="@string/preview"
                 app:icon="@drawable/ic_visibility" />
 
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/zoomButton"
+                style="@style/Graphos.ToolButton"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:contentDescription="@string/zoom"
+                app:icon="@drawable/ic_zoom_in" />
+
             <View
                 android:layout_width="24dp"
                 android:layout_height="1dp"

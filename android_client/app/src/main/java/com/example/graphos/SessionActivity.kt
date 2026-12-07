@@ -62,6 +62,8 @@ class SessionActivity : AppCompatActivity(), DrawingView.Listener {
 
         b.drawing.listener = this
         b.drawing.previewOpacity = prefs.previewOpacity
+        b.zoomButton.isChecked = prefs.zoomOn
+        b.drawing.zoomEnabled = prefs.zoomOn
         setupToolbar()
         selectTool(prefs.tool)
         updatePreviewButton()
@@ -160,6 +162,10 @@ class SessionActivity : AppCompatActivity(), DrawingView.Listener {
             showOpacity()
             true
         }
+        b.zoomButton.setOnClickListener {
+            prefs.zoomOn = b.zoomButton.isChecked
+            b.drawing.zoomEnabled = prefs.zoomOn
+        }
         b.modeButton.setOnClickListener { setTouchpadMode(!touchpadMode) }
         b.disconnectButton.setOnClickListener { leave() }
         b.statusDot.setOnClickListener {
@@ -172,7 +178,7 @@ class SessionActivity : AppCompatActivity(), DrawingView.Listener {
             Toast.makeText(this, text, Toast.LENGTH_SHORT).show()
         }
         for (v in listOf(b.toolPen, b.toolLine, b.toolHighlighter, b.toolEraser, b.toolPointer, b.undoButton, b.clearButton,
-                         b.previewButton, b.modeButton, b.disconnectButton)) {
+                         b.previewButton, b.zoomButton, b.modeButton, b.disconnectButton)) {
             TooltipCompat.setTooltipText(v, v.contentDescription)
         }
     }
@@ -217,7 +223,9 @@ class SessionActivity : AppCompatActivity(), DrawingView.Listener {
         b.touchpadPanel.visibility = if (on) View.VISIBLE else View.GONE
         b.drawing.visibility = if (on) View.INVISIBLE else View.VISIBLE  // keep its size and strokes
         b.leftRail.visibility = if (on) View.INVISIBLE else View.VISIBLE
-        for (v in listOf(b.undoButton, b.clearButton, b.previewButton)) v.visibility = if (on) View.GONE else View.VISIBLE
+        for (v in listOf(b.undoButton, b.clearButton, b.previewButton, b.zoomButton)) {
+            v.visibility = if (on) View.GONE else View.VISIBLE
+        }
         b.modeButton.setIconResource(if (on) R.drawable.ic_draw else R.drawable.ic_touchpad_mouse)
         b.modeButton.contentDescription = getString(if (on) R.string.drawing else R.string.touchpad)
         TooltipCompat.setTooltipText(b.modeButton, b.modeButton.contentDescription)

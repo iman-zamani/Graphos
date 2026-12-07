@@ -28,4 +28,7 @@
     <string name="left_click">Left click</string>
     <string name="right_click">Right click</string>
     <string name="preview_opacity">Screen preview opacity</string>
+    <string name="zoom">Zoom (pinch with two fingers)</string>
+    <string name="zoom_hint">Pinch to zoom · drag with two fingers to move</string>
+    <string name="zoom_reset">Reset</string>
 </resources>

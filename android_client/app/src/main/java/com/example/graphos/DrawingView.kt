@@ -12,14 +12,18 @@ import android.graphics.PointF
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
 import android.graphics.RectF
+import android.os.SystemClock
+import android.text.TextPaint
 import android.util.AttributeSet
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.max
+import kotlin.math.min
 
 /**
  * The drawing surface. It is letterboxed to the computer's screen shape, so a point here maps
@@ -27,6 +31,10 @@ import kotlin.math.max
  *
  * Strokes are smoothed with quadratic curves through the midpoints of the touch samples,
  * the same way the desktop app smooths them, so both show the same shape.
+ *
+ * Zoom ([zoomEnabled], off by default): pinch with two fingers to zoom in up to 8x and drag
+ * with two fingers to move; one finger keeps drawing, at the exact spot on the computer. While
+ * zoomed, strokes are drawn as vectors (sharp at any zoom) and a mini-map shows where you are.
  */
 class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs) {
 
@@ -41,7 +49,13 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
         fun onMouseCommand(cmd: String)
     }
 
-    private class Stroke(val style: Style, val points: ArrayList<PointF> = ArrayList())
+    private class Stroke(val style: Style, val points: ArrayList<PointF> = ArrayList()) {
+        // vector form for zoomed-in drawing, rebuilt when the canvas size changes
+        val path = Path()
+        var paint: Paint? = null
+        var builtW = -1f
+        var builtH = -1f
+    }
 
     var listener: Listener? = null
 
@@ -76,6 +90,17 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
             invalidate()
         }
 
+    /** Pinch-to-zoom on/off. Turning it off returns to the full view. */
+    var zoomEnabled = false
+        set(value) {
+            if (field == value) return
+            field = value
+            gesture = Gesture.NONE
+            pending.clear()
+            if (value) showHint(context.getString(R.string.zoom_hint)) else resetZoom()
+            invalidate()
+        }
+
     val hasStrokes: Boolean get() = strokes.isNotEmpty()
 
     private val density = resources.displayMetrics.density
@@ -106,9 +131,8 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
         color = Color.WHITE
     }
 
-    // pointer (mouse) tool state
-    private var pointerX = -1f
-    private var pointerY = -1f
+    // pointer (mouse) tool state; position in 0..1 so it follows zooming
+    private var pointerNorm: PointF? = null
     private var pDownTime = 0L
     private var pDownX = 0f
     private var pDownY = 0f
@@ -122,6 +146,46 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
             performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
         }
     }
+
+    // zoom state: view = content.topLeft + pan + local * zoom   (local = unzoomed content pixels)
+    private var zoom = 1f
+    private var panX = 0f
+    private var panY = 0f
+    private val local = RectF()
+    private val clipPath = Path()
+    private val minimapRect = RectF()
+    private val resetRect = RectF()
+    private var hintText: String? = null
+    private var hintUntil = 0L
+
+    private val minimapBg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xD9101114.toInt() }
+    private val minimapFrame = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 1f * resources.displayMetrics.density
+        color = 0x40FFFFFF
+    }
+    private val viewportPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 2f * resources.displayMetrics.density
+        color = 0xFF4F7CFF.toInt()
+    }
+    private val minimapPreviewPaint = Paint(Paint.FILTER_BITMAP_FLAG).apply { alpha = 120 }
+    private val chipPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xE61B1D23.toInt() }
+    private val chipText = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        textSize = 12f * resources.displayMetrics.scaledDensity
+    }
+
+    private enum class Gesture { NONE, PENDING, SINGLE, PINCH, DONE, MINIMAP }
+    private var gesture = Gesture.NONE
+    private val pending = ArrayList<PointF>()      // first touch samples, held back briefly
+    private var pendingDownTime = 0L
+    private val commitPending = Runnable { if (gesture == Gesture.PENDING) commit(SystemClock.uptimeMillis()) }
+    private var pinchSpan = 0f
+    private var pinchCx = 0f
+    private var pinchCy = 0f
+    private var pinchStart = 0L
+    private var pinchTravel = 0f
 
     // ------------------------------------------------------------------
     // layout
@@ -148,6 +212,7 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
         if (ink?.width != bw || ink?.height != bh) {
             ink = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
             inkCanvas = Canvas(ink!!)
+            resetZoom()
             redrawAll()
         }
         invalidate()
@@ -160,32 +225,110 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
         super.onDraw(canvas)
         val r = 10f * density
         canvas.drawRoundRect(content, r, r, areaPaint)
-        preview?.let { canvas.drawBitmap(it, null, content, previewPaint) }
+        val cw = content.width()
+        val ch = content.height()
 
-        val bmp = ink ?: return
+        canvas.save()
+        clipPath.reset()
+        clipPath.addRoundRect(content, r, r, Path.Direction.CW)
+        canvas.clipPath(clipPath)
+        canvas.translate(content.left + panX, content.top + panY)
+        canvas.scale(zoom, zoom)
+        local.set(0f, 0f, cw, ch)
+        preview?.let { canvas.drawBitmap(it, null, local, previewPaint) }
+
+        val bmp = ink
         val cur = current
-        if (cur != null && cur.style.tool == Tool.ERASER) {
-            // show erasing live: ink minus the eraser path, in a separate layer
-            val save = canvas.saveLayer(content, null)
-            canvas.drawBitmap(bmp, content.left, content.top, null)
-            canvas.translate(content.left, content.top)
-            canvas.drawPath(livePath, paintFor(cur.style))
-            canvas.restoreToCount(save)
-        } else {
-            canvas.drawBitmap(bmp, content.left, content.top, null)
-            if (cur != null) {
-                canvas.save()
-                canvas.translate(content.left, content.top)
+        if (zoom <= 1.001f && bmp != null) {
+            if (cur != null && cur.style.tool == Tool.ERASER) {
+                // show erasing live: ink minus the eraser path, in a separate layer
+                val save = canvas.saveLayer(local, null)
+                canvas.drawBitmap(bmp, 0f, 0f, null)
                 canvas.drawPath(livePath, paintFor(cur.style))
-                canvas.restore()
+                canvas.restoreToCount(save)
+            } else {
+                canvas.drawBitmap(bmp, 0f, 0f, null)
+                if (cur != null) canvas.drawPath(livePath, paintFor(cur.style))
             }
+        } else {
+            // zoomed in: strokes as vectors, so they stay sharp at any zoom
+            val save = canvas.saveLayer(local, null)
+            for (st in strokes) {
+                vectorize(st)
+                canvas.drawPath(st.path, st.paint!!)
+            }
+            if (cur != null) canvas.drawPath(livePath, paintFor(cur.style))
+            canvas.restoreToCount(save)
         }
+        canvas.restore()
         canvas.drawRoundRect(content, r, r, borderPaint)
 
-        if (tool == Tool.POINTER && pointerX >= 0) {
-            canvas.drawCircle(pointerX, pointerY, 14f * density, cursorPaint)
-            canvas.drawCircle(pointerX, pointerY, 2.5f * density, cursorPaint)
+        val pn = pointerNorm
+        if (tool == Tool.POINTER && pn != null) {
+            val px = content.left + panX + pn.x * cw * zoom
+            val py = content.top + panY + pn.y * ch * zoom
+            canvas.drawCircle(px, py, 14f * density, cursorPaint)
+            canvas.drawCircle(px, py, 2.5f * density, cursorPaint)
         }
+
+        if (zoom > 1.001f) drawMinimap(canvas) else {
+            minimapRect.setEmpty()
+            resetRect.setEmpty()
+        }
+        drawHint(canvas)
+    }
+
+    /** Small map of the whole screen with the zoomed-in area outlined; tap/drag it to move. */
+    private fun drawMinimap(canvas: Canvas) {
+        val cw = content.width()
+        val ch = content.height()
+        val mw = (cw * 0.24f).coerceIn(96f * density, 180f * density)
+        val mh = mw * ch / cw
+        val m = 10f * density
+        minimapRect.set(content.right - m - mw, content.bottom - m - mh, content.right - m, content.bottom - m)
+        val r = 6f * density
+        canvas.drawRoundRect(minimapRect, r, r, minimapBg)
+        preview?.let { canvas.drawBitmap(it, null, minimapRect, minimapPreviewPaint) }
+        ink?.let { canvas.drawBitmap(it, null, minimapRect, null) }
+        canvas.drawRoundRect(minimapRect, r, r, minimapFrame)
+        val k = mw / cw
+        val vx = -panX / zoom
+        val vy = -panY / zoom
+        canvas.drawRect(minimapRect.left + vx * k, minimapRect.top + vy * k,
+            minimapRect.left + (vx + cw / zoom) * k, minimapRect.top + (vy + ch / zoom) * k, viewportPaint)
+
+        // "2.5x  Reset" chip above the map
+        val label = String.format(Locale.US, "%.1f\u00D7   %s", zoom, context.getString(R.string.zoom_reset))
+        val tw = chipText.measureText(label)
+        val pad = 10f * density
+        val chH = 26f * density
+        resetRect.set(minimapRect.right - tw - 2 * pad, minimapRect.top - 6f * density - chH,
+            minimapRect.right, minimapRect.top - 6f * density)
+        canvas.drawRoundRect(resetRect, chH / 2, chH / 2, chipPaint)
+        canvas.drawText(label, resetRect.left + pad,
+            resetRect.centerY() - (chipText.descent() + chipText.ascent()) / 2, chipText)
+    }
+
+    private fun showHint(text: String) {
+        hintText = text
+        hintUntil = SystemClock.uptimeMillis() + 2500
+        invalidate()
+        postInvalidateDelayed(2600)
+    }
+
+    private fun drawHint(canvas: Canvas) {
+        val text = hintText ?: return
+        if (SystemClock.uptimeMillis() > hintUntil) {
+            hintText = null
+            return
+        }
+        val tw = chipText.measureText(text)
+        val pad = 14f * density
+        val h = 32f * density
+        val rect = RectF(content.centerX() - tw / 2 - pad, content.top + 12f * density,
+            content.centerX() + tw / 2 + pad, content.top + 12f * density + h)
+        canvas.drawRoundRect(rect, h / 2, h / 2, chipPaint)
+        canvas.drawText(text, rect.left + pad, rect.centerY() - (chipText.descent() + chipText.ascent()) / 2, chipText)
     }
 
     private fun paintFor(s: Style): Paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -220,6 +363,17 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
         }
         val last = pts[pts.size - 1]
         path.lineTo(last.x * w, last.y * h)
+    }
+
+    private fun vectorize(st: Stroke) {
+        val cw = content.width()
+        val ch = content.height()
+        if (st.builtW != cw || st.builtH != ch || st.paint == null) {
+            buildPath(st.path, st.points)
+            st.paint = paintFor(st.style)
+            st.builtW = cw
+            st.builtH = ch
+        }
     }
 
     private fun redrawAll() {
@@ -258,7 +412,14 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
     // touch
     // ------------------------------------------------------------------
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        if (tool == Tool.POINTER) return pointerTouch(event)
+        if (zoomEnabled) return zoomTouch(event)
+        return singleTouch(event)
+    }
+
+    private fun singleTouch(event: MotionEvent): Boolean =
+        if (tool == Tool.POINTER) pointerTouch(event) else drawTouch(event)
+
+    private fun drawTouch(event: MotionEvent): Boolean {
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> startStroke(event.x, event.y)
             MotionEvent.ACTION_MOVE -> {
@@ -275,9 +436,10 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
         return true
     }
 
+    /** View coordinates -> 0..1 on the computer screen (zoom aware). */
     private fun norm(x: Float, y: Float) = PointF(
-        ((x - content.left) / content.width()).coerceIn(0f, 1f),
-        ((y - content.top) / content.height()).coerceIn(0f, 1f),
+        ((x - content.left - panX) / zoom / content.width()).coerceIn(0f, 1f),
+        ((y - content.top - panY) / zoom / content.height()).coerceIn(0f, 1f),
     )
 
     private fun fmt(cmd: Char, p: PointF) = String.format(Locale.US, "%c %.5f %.5f", cmd, p.x, p.y)
@@ -304,14 +466,14 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
         val p = norm(x, y)
         if (stroke.style.tool == Tool.LINE) {  // keep just the start and the latest end point
             val end = stroke.points.last()
-            if (hypot((p.x - end.x) * content.width(), (p.y - end.y) * content.height()) < 0.75f) return
+            if (hypot((p.x - end.x) * content.width(), (p.y - end.y) * content.height()) * zoom < 0.75f) return
             if (stroke.points.size > 1) stroke.points[1] = p else stroke.points.add(p)
             listener?.onDrawCommand(fmt('M', p))
             return
         }
         val last = stroke.points.last()
         // ignore sub-pixel jitter (in content pixels)
-        if (hypot((p.x - last.x) * content.width(), (p.y - last.y) * content.height()) < 0.75f) return
+        if (hypot((p.x - last.x) * content.width(), (p.y - last.y) * content.height()) * zoom < 0.75f) return
         stroke.points.add(p)
         listener?.onDrawCommand(fmt('M', p))
     }
@@ -384,12 +546,177 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
 
     private fun movePointer(x: Float, y: Float) {
         val p = norm(x, y)
-        pointerX = content.left + p.x * content.width()
-        pointerY = content.top + p.y * content.height()
+        pointerNorm = p
         listener?.onMouseCommand(String.format(Locale.US, "MA %.5f %.5f", p.x, p.y))
         invalidate()
     }
 
+    // ------------------------------------------------------------------
+    // zoom gestures
+    // ------------------------------------------------------------------
+    /**
+     * With zoom on, one finger draws (or points) and two fingers zoom/pan. The first ~70 ms of a
+     * touch are held back: if a second finger arrives in that time it was a pinch, and nothing
+     * is drawn or sent.
+     */
+    private fun zoomTouch(e: MotionEvent): Boolean {
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                when {
+                    !resetRect.isEmpty && resetRect.contains(e.x, e.y) -> {
+                        resetZoom()
+                        gesture = Gesture.DONE
+                    }
+                    !minimapRect.isEmpty && minimapRect.contains(e.x, e.y) -> {
+                        gesture = Gesture.MINIMAP
+                        minimapJump(e.x, e.y)
+                    }
+                    else -> {
+                        gesture = Gesture.PENDING
+                        pending.clear()
+                        pending.add(PointF(e.x, e.y))
+                        pendingDownTime = e.downTime
+                        postDelayed(commitPending, 70)
+                    }
+                }
+            }
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                if (gesture == Gesture.PENDING || gesture == Gesture.NONE) {
+                    removeCallbacks(commitPending)
+                    pending.clear()
+                    startPinch(e)
+                } // while drawing, extra fingers are ignored: the stroke follows the first one
+            }
+            MotionEvent.ACTION_MOVE -> when (gesture) {
+                Gesture.PENDING -> {
+                    for (i in 0 until e.historySize) pending.add(PointF(e.getHistoricalX(i), e.getHistoricalY(i)))
+                    pending.add(PointF(e.x, e.y))
+                    val first = pending.first()
+                    if (hypot(e.x - first.x, e.y - first.y) > touchSlop / 2) commit(e.eventTime)
+                }
+                Gesture.SINGLE -> singleTouch(e)
+                Gesture.PINCH -> if (e.pointerCount >= 2) pinchMove(e)
+                Gesture.MINIMAP -> minimapJump(e.x, e.y)
+                else -> Unit
+            }
+            MotionEvent.ACTION_POINTER_UP -> {
+                if (gesture == Gesture.PINCH && e.pointerCount - 1 < 2) {
+                    endPinch(e)
+                    gesture = Gesture.DONE  // ignore the finger left on the screen
+                }
+            }
+            MotionEvent.ACTION_UP -> {
+                removeCallbacks(commitPending)
+                when (gesture) {
+                    Gesture.PENDING -> {  // a quick tap: a dot, or a click with the pointer tool
+                        commit(e.eventTime)
+                        singleTouch(e)
+                    }
+                    Gesture.SINGLE -> singleTouch(e)
+                    else -> Unit
+                }
+                gesture = Gesture.NONE
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                removeCallbacks(commitPending)
+                if (gesture == Gesture.SINGLE) singleTouch(e)
+                pending.clear()
+                gesture = Gesture.NONE
+            }
+        }
+        return true
+    }
+
+    /** Replays the held-back samples as a normal one-finger touch. */
+    private fun commit(time: Long) {
+        removeCallbacks(commitPending)
+        if (pending.isEmpty()) return
+        gesture = Gesture.SINGLE
+        val first = pending.first()
+        val down = MotionEvent.obtain(pendingDownTime, pendingDownTime, MotionEvent.ACTION_DOWN, first.x, first.y, 0)
+        singleTouch(down)
+        down.recycle()
+        for (i in 1 until pending.size) {
+            val mv = MotionEvent.obtain(pendingDownTime, time, MotionEvent.ACTION_MOVE, pending[i].x, pending[i].y, 0)
+            singleTouch(mv)
+            mv.recycle()
+        }
+        pending.clear()
+    }
+
+    private fun startPinch(e: MotionEvent) {
+        gesture = Gesture.PINCH
+        pinchCx = (e.getX(0) + e.getX(1)) / 2
+        pinchCy = (e.getY(0) + e.getY(1)) / 2
+        pinchSpan = hypot(e.getX(0) - e.getX(1), e.getY(0) - e.getY(1))
+        pinchStart = e.eventTime
+        pinchTravel = 0f
+    }
+
+    private fun pinchMove(e: MotionEvent) {
+        val cx = (e.getX(0) + e.getX(1)) / 2
+        val cy = (e.getY(0) + e.getY(1)) / 2
+        val span = hypot(e.getX(0) - e.getX(1), e.getY(0) - e.getY(1))
+        panX += cx - pinchCx  // two-finger drag moves
+        panY += cy - pinchCy
+        if (pinchSpan > 10f && span > 10f) zoomAround(cx, cy, span / pinchSpan)  // pinch zooms
+        pinchTravel += hypot(cx - pinchCx, cy - pinchCy) + abs(span - pinchSpan)
+        pinchCx = cx
+        pinchCy = cy
+        pinchSpan = span
+        clampPan()
+        invalidate()
+    }
+
+    private fun endPinch(e: MotionEvent) {
+        // the pointer tool keeps its quick two-finger tap = right click
+        if (tool == Tool.POINTER && e.eventTime - pinchStart < 300 && pinchTravel < touchSlop) {
+            listener?.onMouseCommand("MB 1 1")
+            listener?.onMouseCommand("MB 1 0")
+        }
+    }
+
+    /** Zooms by [factor] keeping the point under (fx, fy) in place. */
+    private fun zoomAround(fx: Float, fy: Float, factor: Float) {
+        val lx = (fx - content.left - panX) / zoom
+        val ly = (fy - content.top - panY) / zoom
+        var z = (zoom * factor).coerceIn(1f, MAX_ZOOM)
+        if (z < 1.02f) z = 1f
+        panX = fx - content.left - lx * z
+        panY = fy - content.top - ly * z
+        zoom = z
+    }
+
+    private fun clampPan() {
+        val cw = content.width()
+        val ch = content.height()
+        panX = panX.coerceIn(min(0f, cw - cw * zoom), 0f)
+        panY = panY.coerceIn(min(0f, ch - ch * zoom), 0f)
+    }
+
+    private fun minimapJump(x: Float, y: Float) {
+        if (minimapRect.isEmpty) return
+        val cw = content.width()
+        val ch = content.height()
+        val lx = (x - minimapRect.left) / minimapRect.width() * cw
+        val ly = (y - minimapRect.top) / minimapRect.height() * ch
+        panX = cw / 2 - lx * zoom  // centre the view on that spot
+        panY = ch / 2 - ly * zoom
+        clampPan()
+        invalidate()
+    }
+
+    private fun resetZoom() {
+        zoom = 1f
+        panX = 0f
+        panY = 0f
+        invalidate()
+    }
+
     /** Width preview helper for the size picker (in view pixels). */
-    fun pixelsFor(widthFraction: Float): Float = max(1f, widthFraction * max(1f, content.height()))
+    fun pixelsFor(widthFraction: Float): Float = max(1f, widthFraction * max(1f, content.height()) * zoom)
+
+    private companion object {
+        const val MAX_ZOOM = 8f
+    }
 }

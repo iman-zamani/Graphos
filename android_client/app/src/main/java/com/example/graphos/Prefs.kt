@@ -52,6 +52,11 @@ class Prefs(context: Context) : LinkIdentity {
         get() = p.getBoolean("preview_on", true)
         set(v) = p.edit().putBoolean("preview_on", v).apply()
 
+    /** Pinch-to-zoom on the canvas (off until the user turns it on). */
+    var zoomOn: Boolean
+        get() = p.getBoolean("zoom_on", false)
+        set(v) = p.edit().putBoolean("zoom_on", v).apply()
+
     /** 0..1 opacity of the screen preview behind the drawing. */
     var previewOpacity: Float
         get() = p.getFloat("preview_opacity", 0.35f)
