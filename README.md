@@ -19,13 +19,18 @@
 
 ## What you can do
 
-- **Draw on top of anything.** Pen, highlighter and eraser in 10 colours, over every window, including full-screen slides and Zoom or Teams calls (your audience sees it too).
+- **Draw on top of anything.** Pen, straight-line pen, highlighter and eraser in 10 colours, over every window, including full-screen slides and Zoom or Teams calls (your audience sees it too).
 - **See where you're drawing.** The phone shows a faint live copy of your screen behind the canvas. Dim it or switch it off.
+- **Zoom in for precision.** Turn on zoom and pinch with two fingers to write neatly even on a small phone; one finger keeps drawing.
 - **Control the mouse.** Tap anywhere with the pointer tool to click it, or switch the phone into a touchpad.
 - **No setup.** The phone finds your computer on the Wi-Fi. Approve it once; it reconnects by itself. Drawings disappear when the phone disconnects.
 
 <p align="center">
   <img src="docs/screens.png" alt="The phone app (computer list, drawing, touchpad) and the desktop window">
+</p>
+
+<p align="center">
+  <img src="docs/zoom.png" width="560" alt="Zoomed in 4x on the phone: a crisp stroke, and a mini-map showing where you are">
 </p>
 
 ## Get started
