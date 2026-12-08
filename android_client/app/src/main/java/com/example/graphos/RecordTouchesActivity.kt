@@ -116,6 +116,7 @@ class RecordTouchesActivity : AppCompatActivity() {
     class RecorderView(context: Context) : View(context) {
         private val events = ArrayList<TouchEvent>()
         private var target: List<Pair<Float, Float>> = emptyList()
+        private val targetPath = Path()
         private val trails = HashMap<Int, Path>()
         private val done = ArrayList<Path>()
         private val rnd = Random(System.nanoTime())
@@ -139,6 +140,11 @@ class RecordTouchesActivity : AppCompatActivity() {
             trails.clear()
             done.clear()
             if (!keep || target.isEmpty()) target = makeTarget()
+            targetPath.reset()
+            if (target.isNotEmpty()) {
+                targetPath.moveTo(target[0].first, target[0].second)
+                for (q in target.drop(1)) targetPath.lineTo(q.first, q.second)
+            }
             invalidate()
         }
 
@@ -201,10 +207,7 @@ class RecordTouchesActivity : AppCompatActivity() {
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
             if (target.size >= 2) {
-                val p = Path()
-                p.moveTo(target[0].first, target[0].second)
-                for (q in target.drop(1)) p.lineTo(q.first, q.second)
-                canvas.drawPath(p, targetPaint)
+                canvas.drawPath(targetPath, targetPaint)
                 canvas.drawCircle(target[0].first, target[0].second, 7f * density, startPaint)
             }
             for (p in done) canvas.drawPath(p, trailPaint)

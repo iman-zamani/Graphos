@@ -247,7 +247,11 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
 
         val bmp = ink
         val cur = current
-        if (zoom <= 1.001f && bmp != null) {
+        if (tabletMode) {
+            // pen tablet: only a short trail of what was just drawn (the real strokes are in the app)
+            drawFading(canvas)
+            if (cur != null) canvas.drawPath(livePath, paintFor(cur.style))
+        } else if (zoom <= 1.001f && bmp != null) {
             if (cur != null && cur.style.tool == Tool.ERASER) {
                 // show erasing live: ink minus the eraser path, in a separate layer
                 val save = canvas.saveLayer(local, null)
@@ -421,6 +425,7 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
     // touch
     // ------------------------------------------------------------------
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (tabletMode) return tabletTouch(event)
         if (palmRejection && tool != Tool.POINTER) return palmTouch(event)
         if (zoomEnabled) return zoomTouch(event)
         return singleTouch(event)
@@ -440,7 +445,7 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
     var canRetract = false
         set(value) {
             field = value
-            arbiter?.optimistic = value
+            arbiter?.optimistic = value && !tabletMode
         }
 
     /** Testing aid: circle every touch, green = drawing, red = rejected, grey = undecided. */
@@ -467,9 +472,9 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
     private val sink = object : PalmArbiter.Sink {
         override fun begin(samples: List<TouchSample>): Any {
             val first = samples.first()
-            startStroke(first.x, first.y)
+            startStroke(first.x, first.y, first.t)
             val st = current ?: return Any()
-            for (i in 1 until samples.size) addPoint(samples[i].x, samples[i].y)
+            for (i in 1 until samples.size) addPoint(samples[i].x, samples[i].y, samples[i].t)
             buildPath(livePath, st.points)
             invalidate()
             return st
@@ -477,7 +482,7 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
 
         override fun extend(samples: List<TouchSample>) {
             val st = current ?: return
-            for (sm in samples) addPoint(sm.x, sm.y)
+            for (sm in samples) addPoint(sm.x, sm.y, sm.t)
             buildPath(livePath, st.points)
             invalidate()
         }
@@ -486,6 +491,12 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
 
         override fun retract(stroke: Any) {
             if (stroke === current) endStroke()
+            if (tabletMode) {
+                // already drawn in the app: undo it there (palm rejection only lets this happen
+                // when it is very sure, and only within a moment of the stroke)
+                listener?.onMouseCommand("K mod+z")
+                return
+            }
             val i = strokes.indexOf(stroke)
             if (i < 0) return
             val fromEnd = strokes.size - 1 - i
@@ -502,8 +513,9 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
         val dm = resources.displayMetrics
         var dpi = (dm.xdpi + dm.ydpi) / 2f
         if (dpi < 100f || dpi > 900f) dpi = dm.densityDpi.toFloat()  // some phones report nonsense
-        val a = PalmArbiter(sink, PalmFeatures(25.4f / dpi, width.toFloat(), height.toFloat()))
-        a.optimistic = canRetract
+        mmPerPx = 25.4f / dpi
+        val a = PalmArbiter(sink, PalmFeatures(mmPerPx, width.toFloat(), height.toFloat()))
+        a.optimistic = canRetract && !tabletMode
         arbiter = a
         return a
     }
@@ -698,13 +710,15 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
 
     private fun drawTouch(event: MotionEvent): Boolean {
         when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN -> startStroke(event.x, event.y)
+            MotionEvent.ACTION_DOWN -> startStroke(event.x, event.y, event.eventTime, penInfo(event, 0, -1))
             MotionEvent.ACTION_MOVE -> {
                 val stroke = current ?: return true
                 if (stroke.style.tool != Tool.LINE) {
-                    for (i in 0 until event.historySize) addPoint(event.getHistoricalX(i), event.getHistoricalY(i))
+                    for (i in 0 until event.historySize) {
+                        addPoint(event.getHistoricalX(i), event.getHistoricalY(i), event.getHistoricalEventTime(i), penInfo(event, 0, i))
+                    }
                 }
-                addPoint(event.x, event.y)
+                addPoint(event.x, event.y, event.eventTime, penInfo(event, 0, -1))
                 buildPath(livePath, current!!.points)
                 invalidate()
             }
@@ -721,8 +735,12 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
 
     private fun fmt(cmd: Char, p: PointF) = String.format(Locale.US, "%c %.5f %.5f", cmd, p.x, p.y)
 
-    private fun startStroke(x: Float, y: Float) {
+    private fun startStroke(x: Float, y: Float, t: Long = SystemClock.uptimeMillis(), pen: PenInfo? = null) {
         if (content.width() <= 0f) return
+        if (tabletMode) {
+            tabletStart(x, y, t, pen)
+            return
+        }
         val s = style.copy(tool = tool)
         if (s != lastSentStyle) {
             val rgba = ((s.color and 0x00FFFFFF) shl 8) or ((s.color ushr 24) and 0xFF)
@@ -738,9 +756,13 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
         invalidate()
     }
 
-    private fun addPoint(x: Float, y: Float) {
+    private fun addPoint(x: Float, y: Float, t: Long = SystemClock.uptimeMillis(), pen: PenInfo? = null) {
         val stroke = current ?: return
         val p = norm(x, y)
+        if (tabletMode) {
+            tabletMove(stroke, p, t, pen)
+            return
+        }
         if (stroke.style.tool == Tool.LINE) {  // keep just the start and the latest end point
             val end = stroke.points.last()
             if (hypot((p.x - end.x) * content.width(), (p.y - end.y) * content.height()) * zoom < 0.75f) return
@@ -758,12 +780,182 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
     private fun endStroke() {
         val stroke = current ?: return
         current = null
+        if (tabletMode) {
+            tabletEnd(stroke)
+            return
+        }
         listener?.onDrawCommand("U")
         buildPath(tmpPath, stroke.points)
         inkCanvas?.drawPath(tmpPath, paintFor(stroke.style))
         strokes.add(stroke)
         livePath.reset()
         invalidate()
+    }
+
+    // ------------------------------------------------------------------
+    // pen tablet mode: the phone is a drawing tablet for Krita, Photoshop, GIMP...
+    // ------------------------------------------------------------------
+    /** What a stylus reports besides the position. */
+    class PenInfo(val pressure: Float, val tiltX: Float, val tiltY: Float, val eraser: Boolean, val barrel: Boolean)
+
+    /** Strokes go to the app under the pen (T commands) instead of being drawn on the screen. */
+    var tabletMode = false
+        set(value) {
+            if (field == value) return
+            endStroke()
+            field = value
+            arbiter = null  // waits for a verdict in tablet mode (strokes can't be taken back there)
+            fading.clear()
+            invalidate()
+        }
+
+    /** Finger / rubber pen pressure: a fixed level, optionally lighter when moving fast. */
+    var fingerPressure = 0.6f
+    var pressureFromSpeed = false
+
+    private var mmPerPx = 25.4f / 400f
+    private var stylusHovering = false
+    private var lastStylusTime = -10_000L
+    private var tabletStylus = false        // the current tablet stroke comes from a real stylus
+    private var lastPenT = 0L
+    private var lastPenP: PointF? = null
+    private var speedP = 1f
+    private class Fading(val stroke: Stroke, val end: Long)
+    private val fading = ArrayList<Fading>()
+    private val trailStyle get() = Style(0xFFFFFFFF.toInt(), 2.5f / 1080f, Tool.PEN)
+
+    private fun penInfo(e: MotionEvent, i: Int, h: Int): PenInfo? {
+        val type = e.getToolType(i)
+        if (type != MotionEvent.TOOL_TYPE_STYLUS && type != MotionEvent.TOOL_TYPE_ERASER) return null
+        val pressure = if (h < 0) e.getPressure(i) else e.getHistoricalPressure(i, h)
+        val tilt = if (h < 0) e.getAxisValue(MotionEvent.AXIS_TILT, i) else e.getHistoricalAxisValue(MotionEvent.AXIS_TILT, i, h)
+        val orient = if (h < 0) e.getOrientation(i) else e.getHistoricalOrientation(i, h)
+        val deg = Math.toDegrees(tilt.toDouble())
+        return PenInfo(
+            pressure.coerceIn(0f, 1f),
+            (deg * kotlin.math.sin(orient.toDouble())).toFloat(),
+            (-deg * kotlin.math.cos(orient.toDouble())).toFloat(),
+            type == MotionEvent.TOOL_TYPE_ERASER,
+            (e.buttonState and MotionEvent.BUTTON_STYLUS_PRIMARY) != 0,
+        )
+    }
+
+    private fun tabletTouch(e: MotionEvent): Boolean {
+        val stylusIndex = (0 until e.pointerCount).firstOrNull {
+            e.getToolType(it) == MotionEvent.TOOL_TYPE_STYLUS || e.getToolType(it) == MotionEvent.TOOL_TYPE_ERASER
+        }
+        if (stylusIndex != null) {  // a real stylus: it alone draws, with its pressure and tilt
+            lastStylusTime = e.eventTime
+            stylusTouch(e, stylusIndex)
+            return true
+        }
+        if (e.eventTime - lastStylusTime < 600) return true  // the hand resting after the stylus lifted
+        if (palmRejection) return palmTouch(e)
+        if (zoomEnabled) return zoomTouch(e)
+        return drawTouch(e)
+    }
+
+    private fun stylusTouch(e: MotionEvent, i: Int) {
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN ->
+                if (e.actionIndex == i) startStroke(e.getX(i), e.getY(i), e.eventTime, penInfo(e, i, -1))
+            MotionEvent.ACTION_MOVE -> {
+                for (h in 0 until e.historySize) addPoint(e.getHistoricalX(i, h), e.getHistoricalY(i, h), e.getHistoricalEventTime(h), penInfo(e, i, h))
+                addPoint(e.getX(i), e.getY(i), e.eventTime, penInfo(e, i, -1))
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_CANCEL ->
+                if (e.actionMasked == MotionEvent.ACTION_CANCEL || e.actionIndex == i) endStroke()
+        }
+    }
+
+    /** A stylus near the screen (not touching) moves the pen in the app, like a real tablet. */
+    override fun onHoverEvent(e: MotionEvent): Boolean {
+        if (!tabletMode || current != null) return super.onHoverEvent(e)
+        val info = penInfo(e, 0, -1) ?: return super.onHoverEvent(e)
+        val p = norm(e.x, e.y)
+        when (e.actionMasked) {
+            MotionEvent.ACTION_HOVER_ENTER, MotionEvent.ACTION_HOVER_MOVE -> {
+                stylusHovering = true
+                sendPen('H', p, 0f, info)
+            }
+            MotionEvent.ACTION_HOVER_EXIT -> {
+                stylusHovering = false
+                sendPen('L', p, 0f, info)
+            }
+        }
+        return true
+    }
+
+    private fun sendPen(state: Char, p: PointF, pressure: Float, pen: PenInfo?) {
+        val eraser = pen?.eraser ?: (tool == Tool.ERASER)
+        val flags = (if (eraser) 1 else 0) or (if (pen?.barrel == true) 2 else 0)
+        listener?.onMouseCommand(
+            String.format(Locale.US, "T %c %.5f %.5f %.3f %.0f %.0f %d", state, p.x, p.y, pressure, pen?.tiltX ?: 0f, pen?.tiltY ?: 0f, flags),
+        )
+    }
+
+    /** Pressure for a finger or rubber pen (no pressure sensor): fixed, or lighter when fast. */
+    private fun fingerPressureAt(p: PointF, t: Long): Float {
+        if (!pressureFromSpeed) return fingerPressure
+        val last = lastPenP
+        if (last != null && t > lastPenT) {
+            val mm = hypot((p.x - last.x) * content.width(), (p.y - last.y) * content.height()) / zoom * mmPerPx
+            val speed = mm * 1000f / (t - lastPenT)  // mm/s
+            val target = (1.1f - speed / 250f).coerceIn(0.35f, 1f)
+            speedP += (target - speedP) * 0.3f
+        }
+        return (fingerPressure * speedP).coerceIn(0.05f, 1f)
+    }
+
+    private fun tabletStart(x: Float, y: Float, t: Long, pen: PenInfo?) {
+        val p = norm(x, y)
+        tabletStylus = pen != null
+        speedP = 1f
+        lastPenP = p
+        lastPenT = t
+        val pressure = pen?.pressure ?: fingerPressureAt(p, t)
+        if (!stylusHovering) sendPen('H', p, 0f, pen)  // a finger has no hover: come near first
+        sendPen('D', p, pressure, pen)
+        val st = Stroke(trailStyle)
+        st.points.add(p)
+        current = st
+        buildPath(livePath, st.points)
+        invalidate()
+    }
+
+    private fun tabletMove(st: Stroke, p: PointF, t: Long, pen: PenInfo?) {
+        val last = st.points.last()
+        if (hypot((p.x - last.x) * content.width(), (p.y - last.y) * content.height()) * zoom < 0.75f) return
+        val pressure = pen?.pressure ?: fingerPressureAt(p, t)
+        lastPenP = p
+        lastPenT = t
+        st.points.add(p)
+        sendPen('M', p, pressure, pen)
+    }
+
+    private fun tabletEnd(st: Stroke) {
+        val p = st.points.last()
+        val info = if (tabletStylus) PenInfo(0f, 0f, 0f, tool == Tool.ERASER, false) else null
+        sendPen('U', p, 0f, info)
+        if (!tabletStylus || !stylusHovering) sendPen('L', p, 0f, info)  // a finger leaves at once
+        fading.add(Fading(st, SystemClock.uptimeMillis()))
+        livePath.reset()
+        invalidate()
+    }
+
+    /** The last tablet strokes on the phone, fading out: the real ones are in the app. */
+    private fun drawFading(canvas: Canvas) {
+        val now = SystemClock.uptimeMillis()
+        fading.removeAll { now - it.end > FADE_MS }
+        if (fading.isEmpty()) return
+        for (f in fading) {
+            val alpha = 1f - (now - f.end).toFloat() / FADE_MS
+            buildPath(tmpPath, f.stroke.points)
+            val paint = paintFor(f.stroke.style)
+            paint.alpha = (alpha * 200).toInt()
+            canvas.drawPath(tmpPath, paint)
+        }
+        postInvalidateOnAnimation()
     }
 
     /**
@@ -995,5 +1187,6 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
 
     private companion object {
         const val MAX_ZOOM = 8f
+        const val FADE_MS = 1200L
     }
 }

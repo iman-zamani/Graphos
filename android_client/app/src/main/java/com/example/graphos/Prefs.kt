@@ -67,6 +67,16 @@ class Prefs(context: Context) : LinkIdentity {
         get() = p.getBoolean("show_touches", false)
         set(v) = p.edit().putBoolean("show_touches", v).apply()
 
+    /** Pen tablet mode: pressure sent for fingers / rubber pens (0..1). */
+    var fingerPressure: Float
+        get() = p.getFloat("finger_pressure", 0.6f)
+        set(v) = p.edit().putFloat("finger_pressure", v).apply()
+
+    /** Pen tablet mode: fingers / rubber pens press lighter when moving fast. */
+    var pressureFromSpeed: Boolean
+        get() = p.getBoolean("pressure_from_speed", false)
+        set(v) = p.edit().putBoolean("pressure_from_speed", v).apply()
+
     /** Show the left / right click buttons under the touchpad. */
     var clickButtons: Boolean
         get() = p.getBoolean("click_buttons", true)

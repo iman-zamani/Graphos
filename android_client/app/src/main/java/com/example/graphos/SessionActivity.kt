@@ -15,6 +15,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.GridLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.PopupWindow
 import android.widget.TextView
@@ -42,7 +43,10 @@ class SessionActivity : AppCompatActivity(), DrawingView.Listener {
     private lateinit var b: ActivitySessionBinding
     private lateinit var prefs: Prefs
     private var wifiLock: WifiManager.WifiLock? = null
-    private var touchpadMode = false
+    private enum class Mode { DRAW, TABLET, TOUCHPAD }
+    private var mode = Mode.DRAW
+    private val touchpadMode get() = mode == Mode.TOUCHPAD
+    private var drawTool = DrawingView.Tool.PEN  // the draw-mode tool, restored after tablet mode
     private var locked = false
     private val dp by lazy { resources.displayMetrics.density }
 
@@ -162,7 +166,12 @@ class SessionActivity : AppCompatActivity(), DrawingView.Listener {
         b.toolPointer.setOnClickListener { selectTool(DrawingView.Tool.POINTER) }
         b.colorButton.setOnClickListener { showColors() }
         b.sizeButton.setOnClickListener { showSizes() }
-        b.undoButton.setOnClickListener { b.drawing.undo() }
+        b.undoButton.setOnClickListener { if (mode == Mode.TABLET) Link.sendMouse("K mod+z") else b.drawing.undo() }
+        b.redoButton.setOnClickListener { Link.sendMouse("K mod+shift+z") }
+        b.brushSmallerButton.setOnClickListener { Link.sendMouse("K bracketleft") }
+        b.brushBiggerButton.setOnClickListener { Link.sendMouse("K bracketright") }
+        b.drawing.fingerPressure = prefs.fingerPressure
+        b.drawing.pressureFromSpeed = prefs.pressureFromSpeed
         b.clearButton.setOnClickListener {
             MaterialAlertDialogBuilder(this)
                 .setTitle(R.string.clear_title)
@@ -175,8 +184,14 @@ class SessionActivity : AppCompatActivity(), DrawingView.Listener {
             prefs.zoomOn = b.zoomButton.isChecked
             b.drawing.zoomEnabled = prefs.zoomOn
         }
-        b.modeButton.setOnClickListener { setTouchpadMode(!touchpadMode) }
-        b.settingsButton.setOnClickListener { if (touchpadMode) showTouchpadSettings() else showDrawSettings() }
+        b.modeButton.setOnClickListener { showModes() }
+        b.settingsButton.setOnClickListener {
+            when (mode) {
+                Mode.TOUCHPAD -> showTouchpadSettings()
+                Mode.TABLET -> showTabletSettings()
+                Mode.DRAW -> showDrawSettings()
+            }
+        }
         b.disconnectButton.setOnClickListener { leave() }
         b.lockButton.setOnClickListener {
             if (locked) {
@@ -200,6 +215,7 @@ class SessionActivity : AppCompatActivity(), DrawingView.Listener {
             Toast.makeText(this, text, Toast.LENGTH_SHORT).show()
         }
         for (v in listOf(b.toolPen, b.toolLine, b.toolHighlighter, b.toolEraser, b.toolPointer, b.undoButton, b.clearButton,
+                         b.redoButton, b.brushSmallerButton, b.brushBiggerButton,
                          b.previewButton, b.zoomButton, b.settingsButton, b.modeButton, b.lockButton,
                          b.disconnectButton)) {
             TooltipCompat.setTooltipText(v, v.contentDescription)
@@ -276,17 +292,109 @@ class SessionActivity : AppCompatActivity(), DrawingView.Listener {
         b.previewButton.setIconResource(if (prefs.previewOn) R.drawable.ic_visibility else R.drawable.ic_visibility_off)
     }
 
-    private fun setTouchpadMode(on: Boolean) {
-        touchpadMode = on
-        b.touchpadPanel.visibility = if (on) View.VISIBLE else View.GONE
-        b.drawing.visibility = if (on) View.INVISIBLE else View.VISIBLE  // keep its size and strokes
-        b.leftRail.visibility = if (on) View.INVISIBLE else View.VISIBLE
-        for (v in listOf(b.undoButton, b.clearButton, b.previewButton, b.zoomButton)) {
-            v.visibility = if (on) View.GONE else View.VISIBLE
+    /** Draw on the screen / pen tablet / touchpad. */
+    private fun showModes() {
+        lateinit var window: PopupWindow
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        fun row(m: Mode, icon: Int, title: Int, detail: Int) {
+            box.addView(LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                val pad = (8 * dp).toInt()
+                setPadding(pad, pad, pad * 2, pad)
+                isClickable = true
+                background = ContextCompat.getDrawable(context, R.drawable.rail_bg).takeIf { m == mode }
+                addView(ImageView(context).apply {
+                    setImageResource(icon)
+                    setColorFilter(ContextCompat.getColor(context, R.color.text_primary))
+                    layoutParams = LinearLayout.LayoutParams((28 * dp).toInt(), (28 * dp).toInt()).apply { marginEnd = (12 * dp).toInt() }
+                })
+                addView(LinearLayout(context).apply {
+                    orientation = LinearLayout.VERTICAL
+                    addView(TextView(context).apply { setText(title); setTextColor(ContextCompat.getColor(context, R.color.text_primary)) })
+                    addView(TextView(context).apply { setText(detail); setTextColor(ContextCompat.getColor(context, R.color.text_secondary)) })
+                })
+                setOnClickListener {
+                    window.dismiss()
+                    if (m == Mode.TABLET && "tablet" !in Link.caps.value) {
+                        Toast.makeText(this@SessionActivity, R.string.tablet_needs_update, Toast.LENGTH_LONG).show()
+                    } else {
+                        setMode(m)
+                    }
+                }
+            })
         }
-        b.modeButton.setIconResource(if (on) R.drawable.ic_draw else R.drawable.ic_touchpad_mouse)
-        b.modeButton.contentDescription = getString(if (on) R.string.drawing else R.string.touchpad)
-        TooltipCompat.setTooltipText(b.modeButton, b.modeButton.contentDescription)
+        row(Mode.DRAW, R.drawable.ic_draw, R.string.mode_draw, R.string.mode_draw_detail)
+        row(Mode.TABLET, R.drawable.ic_stylus, R.string.mode_tablet, R.string.mode_tablet_detail)
+        row(Mode.TOUCHPAD, R.drawable.ic_touchpad_mouse, R.string.touchpad, R.string.mode_touchpad_detail)
+        window = popup(b.modeButton, box, toRight = false)
+    }
+
+    private fun setMode(m: Mode) {
+        if (m == mode) return
+        if (mode == Mode.DRAW) drawTool = b.drawing.tool
+        mode = m
+        val touchpad = m == Mode.TOUCHPAD
+        val tablet = m == Mode.TABLET
+        b.touchpadPanel.visibility = if (touchpad) View.VISIBLE else View.GONE
+        b.drawing.visibility = if (touchpad) View.INVISIBLE else View.VISIBLE  // keep its size and strokes
+        b.drawing.tabletMode = tablet
+        b.leftRail.visibility = if (touchpad) View.INVISIBLE else View.VISIBLE
+        // tablet: the app on the computer has its own brushes, colours and sizes
+        for (v in listOf(b.toolLine, b.toolHighlighter, b.toolPointer, b.colorButton, b.sizeButton)) {
+            v.visibility = if (tablet) View.GONE else View.VISIBLE
+        }
+        for (v in listOf(b.redoButton, b.brushSmallerButton, b.brushBiggerButton)) {
+            v.visibility = if (tablet) View.VISIBLE else View.GONE
+        }
+        b.clearButton.visibility = if (m == Mode.DRAW) View.VISIBLE else View.GONE
+        for (v in listOf(b.undoButton, b.previewButton, b.zoomButton)) {
+            v.visibility = if (touchpad) View.GONE else View.VISIBLE
+        }
+        when (m) {
+            Mode.TABLET -> {
+                if (b.drawing.tool != DrawingView.Tool.ERASER) selectTool(DrawingView.Tool.PEN)
+                Toast.makeText(this, R.string.tablet_hint, Toast.LENGTH_LONG).show()
+            }
+            Mode.DRAW -> selectTool(drawTool)
+            Mode.TOUCHPAD -> Unit
+        }
+        b.modeButton.setIconResource(
+            when (m) {
+                Mode.DRAW -> R.drawable.ic_draw
+                Mode.TABLET -> R.drawable.ic_stylus
+                Mode.TOUCHPAD -> R.drawable.ic_touchpad_mouse
+            },
+        )
+    }
+
+    private fun showTabletSettings() {
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        box.addView(settingSwitch(R.string.palm_rejection, R.string.palm_rejection_detail, prefs.palmRejection) {
+            prefs.palmRejection = it
+            b.drawing.palmRejection = it
+        })
+        box.addView(TextView(this).apply {
+            setText(R.string.finger_pressure)
+            setTextColor(ContextCompat.getColor(context, R.color.text_secondary))
+            setPadding(0, (6 * dp).toInt(), 0, 0)
+        })
+        box.addView(Slider(this).apply {
+            valueFrom = 0.1f
+            valueTo = 1f
+            value = prefs.fingerPressure.coerceIn(0.1f, 1f)
+            setLabelFormatter { "${(it * 100).roundToInt()}%" }
+            layoutParams = LinearLayout.LayoutParams((280 * dp).toInt(), ViewGroup.LayoutParams.WRAP_CONTENT)
+            addOnChangeListener { _, v, _ ->
+                prefs.fingerPressure = v
+                b.drawing.fingerPressure = v
+            }
+        })
+        box.addView(settingSwitch(R.string.pressure_from_speed, R.string.stylus_pressure_note, prefs.pressureFromSpeed) {
+            prefs.pressureFromSpeed = it
+            b.drawing.pressureFromSpeed = it
+        })
+        popup(b.settingsButton, box, toRight = false)
     }
 
     @SuppressLint("ClickableViewAccessibility")
