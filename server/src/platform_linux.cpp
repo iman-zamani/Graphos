@@ -501,8 +501,9 @@ private:
         if (fd < 0) {
             m_uinputError = errno == ENOENT
                 ? "Pen tablet mode needs the uinput kernel module on this computer. Run: sudo modprobe uinput"
-                : "Pen tablet mode needs permission to create a virtual pen on this computer. See "
-                  "\"Pen tablet mode on Linux\" in Graphos' README (one command, then restart Graphos).";
+                : "Pen tablet mode needs permission to create a virtual pen on this computer: install "
+                  "60-graphos-uinput.rules from the Graphos download (its first lines say how), then "
+                  "restart Graphos.";
             return false;
         }
         bool ok = ioctl(fd, UI_SET_EVBIT, EV_KEY) >= 0 && ioctl(fd, UI_SET_EVBIT, EV_ABS) >= 0 &&

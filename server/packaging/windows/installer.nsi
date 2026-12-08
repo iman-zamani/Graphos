@@ -4,7 +4,7 @@ Unicode true
 !include "MUI2.nsh"
 
 !ifndef VERSION
-  !define VERSION "1.2.1"
+  !define VERSION "1.3.0"
 !endif
 !ifndef VERSION_NUMBER  ; plain numbers for the file version (VERSION may be e.g. 1.3.0-beta.1)
   !define VERSION_NUMBER "${VERSION}"
