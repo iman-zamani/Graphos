@@ -27,7 +27,10 @@
     <string name="left_click">Left click</string>
     <string name="right_click">Right click</string>
     <string name="touchpad_hint">Move with one finger · tap to click · hold, then move to drag\nTwo fingers: scroll · pinch to zoom · tap for right click\nThree or four fingers: swipe for Spaces, desktops and apps · three-finger tap for middle click</string>
-    <string name="touchpad_settings">Touchpad settings</string>
+    <string name="settings">Settings</string>
+    <string name="palm_rejection">Palm rejection</string>
+    <string name="palm_rejection_detail">Ignore your resting hand and stray touches while you draw, also with a cheap rubber pen.</string>
+    <string name="show_touches">Show how each touch is judged (for testing)</string>
     <string name="click_buttons">Left and right click buttons</string>
     <string name="click_buttons_detail">Tap to click and two-finger tap to right-click work either way.</string>
     <string name="gesture_zoom_in">Zoom in</string>

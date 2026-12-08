@@ -12,6 +12,9 @@ import android.graphics.PointF
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
 import android.graphics.RectF
+import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
 import android.os.SystemClock
 import android.text.TextPaint
 import android.util.AttributeSet
@@ -196,6 +199,7 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
     // ------------------------------------------------------------------
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
+        arbiter = null  // its measurements depend on the view size
         layoutContent()
     }
 
@@ -280,6 +284,7 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
             resetRect.setEmpty()
         }
         drawHint(canvas)
+        if (showTouches) drawTouches(canvas)
     }
 
     /** Small map of the whole screen with the zoomed-in area outlined; tap/drag it to move. */
@@ -416,8 +421,276 @@ class DrawingView(context: Context, attrs: AttributeSet?) : View(context, attrs)
     // touch
     // ------------------------------------------------------------------
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (palmRejection && tool != Tool.POINTER) return palmTouch(event)
         if (zoomEnabled) return zoomTouch(event)
         return singleTouch(event)
+    }
+
+    // ------------------------------------------------------------------
+    // palm rejection (see PalmFeatures / PalmModel / PalmArbiter)
+    // ------------------------------------------------------------------
+    /** Tell apart the pen (or drawing finger) from a resting hand and stray touches. */
+    var palmRejection = true
+        set(value) {
+            field = value
+            invalidate()
+        }
+
+    /** The computer can take strokes back (X): draw at once and retract palms. Otherwise wait. */
+    var canRetract = false
+        set(value) {
+            field = value
+            arbiter?.optimistic = value
+        }
+
+    /** Testing aid: circle every touch, green = drawing, red = rejected, grey = undecided. */
+    var showTouches = false
+        set(value) {
+            field = value
+            invalidate()
+        }
+
+    /** Tests: score on the UI thread right away instead of on the background thread. */
+    internal var palmSynchronous = false
+
+    private var arbiter: PalmArbiter? = null
+    private var palmThread: HandlerThread? = null
+    private var palmHandler: Handler? = null
+    @Volatile private var palmModel: PalmModel? = null
+    @Volatile private var palmModelLoaded = false
+    private var palmBusy = false
+    private var palmAgain = false
+    private var palmDelegate = false     // this gesture went to the zoom controls (minimap / reset)
+    private val pinchIds = IntArray(2) { -1 }
+    private val rescore = Runnable { schedulePalm() }
+
+    private val sink = object : PalmArbiter.Sink {
+        override fun begin(samples: List<TouchSample>): Any {
+            val first = samples.first()
+            startStroke(first.x, first.y)
+            val st = current ?: return Any()
+            for (i in 1 until samples.size) addPoint(samples[i].x, samples[i].y)
+            buildPath(livePath, st.points)
+            invalidate()
+            return st
+        }
+
+        override fun extend(samples: List<TouchSample>) {
+            val st = current ?: return
+            for (sm in samples) addPoint(sm.x, sm.y)
+            buildPath(livePath, st.points)
+            invalidate()
+        }
+
+        override fun finish() = endStroke()
+
+        override fun retract(stroke: Any) {
+            if (stroke === current) endStroke()
+            val i = strokes.indexOf(stroke)
+            if (i < 0) return
+            val fromEnd = strokes.size - 1 - i
+            // Z = take back the last stroke, understood by every desktop version
+            if (fromEnd > 0 && !canRetract) return  // an old desktop can't: keep both sides the same
+            strokes.removeAt(i)
+            redrawAll()
+            listener?.onDrawCommand(if (fromEnd == 0) "Z" else "X $fromEnd")
+        }
+    }
+
+    private fun ensureArbiter(): PalmArbiter {
+        arbiter?.let { return it }
+        val dm = resources.displayMetrics
+        var dpi = (dm.xdpi + dm.ydpi) / 2f
+        if (dpi < 100f || dpi > 900f) dpi = dm.densityDpi.toFloat()  // some phones report nonsense
+        val a = PalmArbiter(sink, PalmFeatures(25.4f / dpi, width.toFloat(), height.toFloat()))
+        a.optimistic = canRetract
+        arbiter = a
+        return a
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        palmThread = HandlerThread("palm").also {
+            it.start()
+            palmHandler = Handler(it.looper)
+        }
+    }
+
+    override fun onDetachedFromWindow() {
+        super.onDetachedFromWindow()
+        palmThread?.quitSafely()
+        palmThread = null
+        palmHandler = null
+    }
+
+    private fun model(): PalmModel? {
+        if (!palmModelLoaded) {
+            palmModel = runCatching { context.assets.open("palm_model.txt").bufferedReader().use { PalmModel.read(it) } }.getOrNull()
+            palmModelLoaded = true
+        }
+        return palmModel
+    }
+
+    private fun sampleOf(e: MotionEvent, i: Int, t: Long) = TouchSample(
+        t, e.getX(i), e.getY(i), e.getTouchMajor(i), e.getTouchMinor(i), e.getPressure(i), e.getSize(i),
+    )
+
+    private fun historical(e: MotionEvent, i: Int, h: Int) = TouchSample(
+        e.getHistoricalEventTime(h), e.getHistoricalX(i, h), e.getHistoricalY(i, h),
+        e.getHistoricalTouchMajor(i, h), e.getHistoricalTouchMinor(i, h), e.getHistoricalPressure(i, h), e.getHistoricalSize(i, h),
+    )
+
+    private fun isStylus(e: MotionEvent, i: Int): Boolean {
+        val t = e.getToolType(i)
+        return t == MotionEvent.TOOL_TYPE_STYLUS || t == MotionEvent.TOOL_TYPE_ERASER
+    }
+
+    private fun canceledByAndroid(e: MotionEvent) =
+        Build.VERSION.SDK_INT >= 33 && (e.flags and MotionEvent.FLAG_CANCELED) != 0
+
+    private fun palmTouch(e: MotionEvent): Boolean {
+        val arb = ensureArbiter()
+        if (e.actionMasked == MotionEvent.ACTION_DOWN) {
+            palmDelegate = zoomEnabled &&
+                ((!resetRect.isEmpty && resetRect.contains(e.x, e.y)) || (!minimapRect.isEmpty && minimapRect.contains(e.x, e.y)))
+            pinchIds[0] = -1
+        }
+        if (palmDelegate) {  // the minimap / reset chip: the zoom controls handle this gesture
+            zoomTouch(e)
+            return true
+        }
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
+                val i = e.actionIndex
+                val id = e.getPointerId(i)
+                arb.down(id, isStylus(e, i), sampleOf(e, i, e.eventTime))
+                // zoom: two fingers landing together (not a resting hand + pen) zoom and pan
+                if (zoomEnabled && pinchIds[0] < 0 && e.pointerCount == 2 && !isStylus(e, 0) && !isStylus(e, 1) &&
+                    e.eventTime - e.downTime < 120
+                ) {
+                    pinchIds[0] = e.getPointerId(0)
+                    pinchIds[1] = e.getPointerId(1)
+                    arb.claimForGesture(pinchIds.toList())
+                    startPinchAt(e)
+                }
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (pinchIds[0] >= 0) {
+                    pinchMoveAt(e)
+                } else {
+                    for (i in 0 until e.pointerCount) {
+                        val list = ArrayList<TouchSample>(e.historySize + 1)
+                        for (h in 0 until e.historySize) list.add(historical(e, i, h))
+                        list.add(sampleOf(e, i, e.eventTime))
+                        arb.move(e.getPointerId(i), list)
+                    }
+                }
+            }
+            MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_UP -> {
+                val i = e.actionIndex
+                arb.up(e.getPointerId(i), sampleOf(e, i, e.eventTime), canceledByAndroid(e))
+                if (e.actionMasked == MotionEvent.ACTION_UP) pinchIds[0] = -1
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                if (canceledByAndroid(e)) {
+                    for (i in 0 until e.pointerCount) arb.up(e.getPointerId(i), null, true)
+                } else {
+                    arb.cancelAll()
+                }
+                pinchIds[0] = -1
+            }
+        }
+        schedulePalm()
+        if (showTouches) invalidate()
+        return true
+    }
+
+    /** Scores the contacts in question on the background thread, then applies the verdicts here. */
+    private fun schedulePalm() {
+        val arb = arbiter ?: return
+        if (palmBusy) {
+            palmAgain = true
+            return
+        }
+        val now = SystemClock.uptimeMillis()
+        val snap = arb.snapshot(now)
+        if (snap.isEmpty()) {
+            arb.tick(now)
+            return
+        }
+        val handler = palmHandler
+        if (palmSynchronous || handler == null) {
+            arb.apply(snap.mapValues { score(it.value) }, now)
+            if (arb.tick(now)) postDelayed(rescore, 16)
+            return
+        }
+        palmBusy = true
+        handler.post {
+            val scores = snap.mapValues { score(it.value) }
+            post {
+                palmBusy = false
+                val t = SystemClock.uptimeMillis()
+                arb.apply(scores, t)
+                val more = arb.tick(t)
+                removeCallbacks(rescore)
+                if (palmAgain || more) {
+                    palmAgain = false
+                    postDelayed(rescore, 16)  // keep judging still contacts about once a frame
+                }
+                if (showTouches) invalidate()
+            }
+        }
+    }
+
+    private fun score(f: FloatArray): Float = model()?.predict(f) ?: PalmModel.heuristic(f)
+
+    private fun startPinchAt(e: MotionEvent) {
+        val a = e.findPointerIndex(pinchIds[0])
+        val b = e.findPointerIndex(pinchIds[1])
+        if (a < 0 || b < 0) return
+        pinchCx = (e.getX(a) + e.getX(b)) / 2
+        pinchCy = (e.getY(a) + e.getY(b)) / 2
+        pinchSpan = hypot(e.getX(a) - e.getX(b), e.getY(a) - e.getY(b))
+    }
+
+    private fun pinchMoveAt(e: MotionEvent) {
+        val a = e.findPointerIndex(pinchIds[0])
+        val b = e.findPointerIndex(pinchIds[1])
+        if (a < 0 || b < 0) return
+        val cx = (e.getX(a) + e.getX(b)) / 2
+        val cy = (e.getY(a) + e.getY(b)) / 2
+        val span = hypot(e.getX(a) - e.getX(b), e.getY(a) - e.getY(b))
+        panX += cx - pinchCx
+        panY += cy - pinchCy
+        if (pinchSpan > 10f && span > 10f) zoomAround(cx, cy, span / pinchSpan)
+        pinchCx = cx
+        pinchCy = cy
+        pinchSpan = span
+        clampPan()
+        invalidate()
+    }
+
+    private val touchPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val touchText = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
+
+    private fun drawTouches(canvas: Canvas) {
+        val arb = arbiter ?: return
+        touchPaint.strokeWidth = 2f * density
+        touchText.textSize = 11f * density
+        for (t in arb.tracks()) {
+            if (t.up) continue
+            val sm = t.last
+            touchPaint.color = when (t.state) {
+                PalmTrack.State.DRAWING -> 0xFF34C759.toInt()
+                PalmTrack.State.REJECTED -> 0xFFFF3B30.toInt()
+                PalmTrack.State.GESTURE -> 0xFF0A84FF.toInt()
+                else -> 0xFFAAAAAA.toInt()
+            }
+            val r = max(sm.major / 2f, 12f * density)
+            canvas.drawCircle(sm.x, sm.y, r, touchPaint)
+            val label = if (t.stylus) "pen" else if (t.score < 0f) "?" else String.format(Locale.US, "%.2f", t.score)
+            canvas.drawText(label, sm.x + r + 4f * density, sm.y, touchText)
+        }
     }
 
     private fun singleTouch(event: MotionEvent): Boolean =

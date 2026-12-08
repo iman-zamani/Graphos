@@ -57,6 +57,16 @@ class Prefs(context: Context) : LinkIdentity {
         get() = p.getBoolean("zoom_on", false)
         set(v) = p.edit().putBoolean("zoom_on", v).apply()
 
+    /** Tell the pen apart from a resting hand (see PalmArbiter). */
+    var palmRejection: Boolean
+        get() = p.getBoolean("palm_rejection", true)
+        set(v) = p.edit().putBoolean("palm_rejection", v).apply()
+
+    /** Testing aid: circle each touch with its palm score. */
+    var showTouches: Boolean
+        get() = p.getBoolean("show_touches", false)
+        set(v) = p.edit().putBoolean("show_touches", v).apply()
+
     /** Show the left / right click buttons under the touchpad. */
     var clickButtons: Boolean
         get() = p.getBoolean("click_buttons", true)

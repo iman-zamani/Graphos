@@ -67,6 +67,8 @@ class SessionActivity : AppCompatActivity(), DrawingView.Listener {
         b.drawing.listener = this
         b.drawing.previewOpacity = prefs.previewOpacity
         b.zoomButton.isChecked = prefs.zoomOn
+        b.drawing.palmRejection = prefs.palmRejection
+        b.drawing.showTouches = prefs.showTouches
         b.drawing.zoomEnabled = prefs.zoomOn
         setupToolbar()
         selectTool(prefs.tool)
@@ -86,6 +88,8 @@ class SessionActivity : AppCompatActivity(), DrawingView.Listener {
                 launch { Link.state.collect { onState(it) } }
                 launch { Link.frame.collect { b.drawing.preview = if (prefs.previewOn) it else null } }
                 launch { Link.remoteCleared.collect { b.drawing.clearLocal() } }
+                launch { Link.caps.collect { b.drawing.canRetract = "retract" in it } }
+                launch { Link.notes.collect { Toast.makeText(this@SessionActivity, it, Toast.LENGTH_LONG).show() } }
             }
         }
     }
@@ -171,7 +175,7 @@ class SessionActivity : AppCompatActivity(), DrawingView.Listener {
             b.drawing.zoomEnabled = prefs.zoomOn
         }
         b.modeButton.setOnClickListener { setTouchpadMode(!touchpadMode) }
-        b.touchpadSettingsButton.setOnClickListener { showTouchpadSettings() }
+        b.settingsButton.setOnClickListener { if (touchpadMode) showTouchpadSettings() else showDrawSettings() }
         b.disconnectButton.setOnClickListener { leave() }
         b.lockButton.setOnClickListener {
             if (locked) {
@@ -195,7 +199,7 @@ class SessionActivity : AppCompatActivity(), DrawingView.Listener {
             Toast.makeText(this, text, Toast.LENGTH_SHORT).show()
         }
         for (v in listOf(b.toolPen, b.toolLine, b.toolHighlighter, b.toolEraser, b.toolPointer, b.undoButton, b.clearButton,
-                         b.previewButton, b.zoomButton, b.touchpadSettingsButton, b.modeButton, b.lockButton,
+                         b.previewButton, b.zoomButton, b.settingsButton, b.modeButton, b.lockButton,
                          b.disconnectButton)) {
             TooltipCompat.setTooltipText(v, v.contentDescription)
         }
@@ -279,7 +283,6 @@ class SessionActivity : AppCompatActivity(), DrawingView.Listener {
         for (v in listOf(b.undoButton, b.clearButton, b.previewButton, b.zoomButton)) {
             v.visibility = if (on) View.GONE else View.VISIBLE
         }
-        b.touchpadSettingsButton.visibility = if (on) View.VISIBLE else View.GONE
         b.modeButton.setIconResource(if (on) R.drawable.ic_draw else R.drawable.ic_touchpad_mouse)
         b.modeButton.contentDescription = getString(if (on) R.string.drawing else R.string.touchpad)
         TooltipCompat.setTooltipText(b.modeButton, b.modeButton.contentDescription)
@@ -439,6 +442,38 @@ class SessionActivity : AppCompatActivity(), DrawingView.Listener {
         popup(b.previewButton, box, toRight = false)
     }
 
+    /** A switch with a line of explanation under it, for the settings pop-ups. */
+    private fun settingSwitch(title: Int, detail: Int?, on: Boolean, change: (Boolean) -> Unit): View {
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        box.addView(MaterialSwitch(this).apply {
+            setText(title)
+            setTextColor(ContextCompat.getColor(context, R.color.text_primary))
+            isChecked = on
+            layoutParams = LinearLayout.LayoutParams((280 * dp).toInt(), ViewGroup.LayoutParams.WRAP_CONTENT)
+            setOnCheckedChangeListener { _, v -> change(v) }
+        })
+        if (detail != null) box.addView(TextView(this).apply {
+            setText(detail)
+            setTextColor(ContextCompat.getColor(context, R.color.text_secondary))
+            layoutParams = LinearLayout.LayoutParams((280 * dp).toInt(), ViewGroup.LayoutParams.WRAP_CONTENT)
+            setPadding(0, 0, 0, (8 * dp).toInt())
+        })
+        return box
+    }
+
+    private fun showDrawSettings() {
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        box.addView(settingSwitch(R.string.palm_rejection, R.string.palm_rejection_detail, prefs.palmRejection) {
+            prefs.palmRejection = it
+            b.drawing.palmRejection = it
+        })
+        box.addView(settingSwitch(R.string.show_touches, null, prefs.showTouches) {
+            prefs.showTouches = it
+            b.drawing.showTouches = it
+        })
+        popup(b.settingsButton, box, toRight = false)
+    }
+
     private fun showTouchpadSettings() {
         val toggle = MaterialSwitch(this).apply {
             setText(R.string.click_buttons)
@@ -460,7 +495,7 @@ class SessionActivity : AppCompatActivity(), DrawingView.Listener {
             addView(toggle)
             addView(detail)
         }
-        popup(b.touchpadSettingsButton, box, toRight = false)
+        popup(b.settingsButton, box, toRight = false)
     }
 
     // ------------------------------------------------------------------
