@@ -226,6 +226,8 @@ struct Server::Session {
     std::atomic<bool> alive{true};
     std::atomic<bool> wantsPreview{false};
     std::atomic<bool> sharpPreview{false};  // the phone shows the preview (nearly) opaque
+    bool penWarned = false;                   // told the phone why pen input doesn't work
+    bool penInRange = false;                  // pen tablet mode: the virtual pen is near the screen
 
     std::mutex m;
     std::condition_variable cv;
@@ -506,6 +508,10 @@ void Server::runSession(std::shared_ptr<Session> s) {
 
     s->close();
     writer.join();
+    if (s->penInRange && m_mouse) {  // never leave the virtual pen pressed or hovering
+        std::string why;
+        m_mouse->pen(platform::PenState{}, why);
+    }
     uint64_t gen = 0;
     {
         std::lock_guard<std::mutex> l(m_mutex);
@@ -524,7 +530,7 @@ void Server::runSession(std::shared_ptr<Session> s) {
 
 // Words for the CAPS line: features this desktop understands beyond the 1.x protocol.
 std::string Server::capabilities() const {
-    return "retract";
+    return "retract tablet keys";
 }
 
 void Server::handleLine(Session& s, const std::string& line) {
@@ -576,6 +582,39 @@ void Server::handleLine(Session& s, const std::string& line) {
     } else if (cmd == "BYE") {  // the phone disconnected on purpose: clear right away
         push({DrawEvent::Clear});
         s.close();
+    } else if (cmd == "T") {  // pen tablet mode
+        if (!m_mouse || !m_config.allowMouse()) return;
+        std::string st;
+        int flags = 0;
+        platform::PenState p;
+        if (!(in >> st >> p.x >> p.y >> p.pressure >> p.tiltX >> p.tiltY >> flags) || st.size() != 1) return;
+        const char c = st[0];
+        if (c != 'H' && c != 'D' && c != 'M' && c != 'U' && c != 'L') return;
+        p.x = clamp01(p.x);
+        p.y = clamp01(p.y);
+        p.pressure = clamp01(p.pressure);
+        p.tiltX = std::clamp(p.tiltX, -90.f, 90.f);
+        p.tiltY = std::clamp(p.tiltY, -90.f, 90.f);
+        p.inRange = c != 'L';
+        p.contact = c == 'D' || c == 'M';
+        p.eraser = (flags & 1) != 0;
+        p.barrel = (flags & 2) != 0;
+        std::string why;
+        if (m_mouse->pen(p, why)) {
+            s.penInRange = p.inRange;
+        } else if (!s.penWarned) {
+            s.penWarned = true;
+            s.sendText("NOTE " + why + "\n");
+        }
+    } else if (cmd == "K") {  // keyboard shortcut, e.g. "K mod+z"
+        if (!m_mouse || !m_config.allowMouse()) return;
+        std::string combo;
+        if (!(in >> combo) || combo.size() > 64) return;
+        std::vector<std::string> keys;
+        std::stringstream parts(combo);
+        for (std::string k; std::getline(parts, k, '+');)
+            if (!k.empty()) keys.push_back(k);
+        if (!keys.empty() && keys.size() <= 5) m_mouse->keys(keys);
     } else if (cmd == "PING") {
         s.sendText("PONG\n");
     } else if (cmd.size() == 2 && cmd[0] == 'M') {

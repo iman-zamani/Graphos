@@ -25,6 +25,13 @@
 //     MG <3|4> <L|R|U|D>             three/four-finger swipe (the way the fingers moved); the
 //                                    computer does what its own touchpad does for that swipe
 //     MZ <steps>                     pinch: zoom in (+) or out (-) by steps, like Ctrl/Cmd +/-
+//     T <H|D|M|U|L> x y pressure tiltX tiltY flags
+//                                    pen tablet mode: H hover, D touch down, M move while
+//                                    touching, U lift (still near), L leave; x, y 0..1 on the
+//                                    main screen; pressure 0..1; tilt in degrees;
+//                                    flags 1 = eraser end, 2 = side button
+//     K <key>+<key>...               keyboard shortcut, e.g. K mod+z (mod = Cmd on macOS,
+//                                    Ctrl elsewhere), K bracketleft
 //     PING
 //     BYE                            leaving: the drawing is cleared (also 3 s after a dropped link)
 //   desktop -> phone

@@ -49,6 +49,7 @@ jobs:
           mkdir -p dist/graphos
           cp build/Graphos dist/graphos/
           cp server/packaging/linux/graphos.desktop dist/graphos/
+          cp server/packaging/linux/60-graphos-uinput.rules dist/graphos/  # pen tablet mode
           cp server/packaging/icon.png dist/graphos/graphos.png
           tar -czf Graphos-linux-x64.tar.gz -C dist graphos
       - uses: actions/upload-artifact@v4

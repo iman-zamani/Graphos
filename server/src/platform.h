@@ -71,6 +71,17 @@ std::unique_ptr<ScreenCapture> createScreenCapture();
 // ---------------------------------------------------------------------------
 enum class Button { Left = 0, Right = 1, Middle = 2 };
 enum class Swipe { Left, Right, Up, Down };  // the direction the fingers moved
+
+// One sample of the phone used as a pen tablet (pen tablet mode).
+struct PenState {
+    float x = 0.f, y = 0.f;          // 0..1 on the main screen
+    float pressure = 0.f;            // 0..1
+    float tiltX = 0.f, tiltY = 0.f;  // degrees, -90..90
+    bool inRange = false;            // the pen is near the screen (hovering or touching)
+    bool contact = false;            // touching
+    bool eraser = false;             // the eraser end
+    bool barrel = false;             // side button held
+};
 class Mouse {
 public:
     virtual ~Mouse() = default;
@@ -83,6 +94,12 @@ public:
     virtual void swipe(int fingers, Swipe dir) = 0;
     // Pinch: zoom the app under the pointer by `steps` (+ in, - out), like Ctrl/Cmd + and -.
     virtual void zoom(int steps) = 0;
+    // Pen tablet input with pressure and tilt, as drawing apps (Krita, Photoshop, GIMP...) expect
+    // from a real tablet. Returns false with the reason in `why` if this computer can't do it.
+    virtual bool pen(const PenState& s, std::string& why) = 0;
+    // A keyboard shortcut, e.g. {"mod", "shift", "z"}. "mod" is Cmd on macOS and Ctrl elsewhere.
+    // Returns false if a key name is unknown.
+    virtual bool keys(const std::vector<std::string>& combo) = 0;
 };
 std::unique_ptr<Mouse> createMouse();
 

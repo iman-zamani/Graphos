@@ -1,0 +1,6 @@
+# Lets the logged-in user create Graphos' virtual pen (pen tablet mode). Install once:
+#   sudo cp 60-graphos-uinput.rules /etc/udev/rules.d/
+#   echo uinput | sudo tee /etc/modules-load.d/graphos-uinput.conf
+#   sudo modprobe uinput && sudo udevadm control --reload && sudo udevadm trigger
+# then restart Graphos.
+KERNEL=="uinput", SUBSYSTEM=="misc", TAG+="uaccess", OPTIONS+="static_node=uinput"

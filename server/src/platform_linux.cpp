@@ -21,6 +21,12 @@
 #include <filesystem>
 #include <mutex>
 #include <unistd.h>
+#include <algorithm>
+#include <cerrno>
+#include <cstdio>
+#include <fcntl.h>
+#include <linux/uinput.h>
+#include <sys/ioctl.h>
 
 namespace platform {
 
@@ -312,6 +318,10 @@ public:
     X11Mouse() { m_dpy = XOpenDisplay(nullptr); }
     ~X11Mouse() override {
         if (m_dpy) XCloseDisplay(m_dpy);
+        if (m_uinput >= 0) {
+            ioctl(m_uinput, UI_DEV_DESTROY);
+            close(m_uinput);
+        }
     }
     void moveTo(float nx, float ny) override {
         std::lock_guard<std::mutex> l(m_mutex);
@@ -399,6 +409,149 @@ private:
     std::mutex m_mutex;
     Display* m_dpy = nullptr;
     float m_fx = 0, m_fy = 0, m_sx = 0, m_sy = 0;
+
+public:
+    // ---- pen tablet mode: a virtual pen tablet through uinput ----
+    // Drawing apps (Krita, GIMP, ...) see it like a real drawing tablet, with pressure and tilt.
+    // Creating it needs write access to /dev/uinput (see the message below).
+    bool pen(const PenState& s, std::string& why) override {
+        std::lock_guard<std::mutex> l(m_mutex);
+        if (m_uinput < 0) {
+            if (!m_uinputError.empty()) {
+                why = m_uinputError;
+                return false;
+            }
+            if (!openPen()) {
+                why = m_uinputError;
+                return false;
+            }
+        }
+        const PenState& was = m_pen;
+        if (!s.inRange && !was.inRange) return true;
+        // switching between the tip and the eraser: the old tool leaves first
+        if (was.inRange && s.inRange && was.eraser != s.eraser) {
+            emitLeave(was);
+        }
+        const PenState& prev = (was.inRange && was.eraser == s.eraser) ? was : PenState{};
+        if (s.inRange) {
+            const MonitorRect& m = mainMonitor();
+            const int rootW = m_dpy ? DisplayWidth(m_dpy, DefaultScreen(m_dpy)) : m.w;
+            const int rootH = m_dpy ? DisplayHeight(m_dpy, DefaultScreen(m_dpy)) : m.h;
+            // the device covers the whole desktop (all monitors); aim at the main monitor
+            const double ax = (m.x + s.x * (m.w - 1)) / std::max(1, rootW - 1);
+            const double ay = (m.y + s.y * (m.h - 1)) / std::max(1, rootH - 1);
+            if (!prev.inRange) emit(EV_KEY, s.eraser ? BTN_TOOL_RUBBER : BTN_TOOL_PEN, 1);
+            emit(EV_ABS, ABS_X, static_cast<int>(std::lround(std::clamp(ax, 0.0, 1.0) * kAbsMax)));
+            emit(EV_ABS, ABS_Y, static_cast<int>(std::lround(std::clamp(ay, 0.0, 1.0) * kAbsMax)));
+            emit(EV_ABS, ABS_PRESSURE, s.contact ? std::max(1, static_cast<int>(std::lround(s.pressure * kPressureMax))) : 0);
+            emit(EV_ABS, ABS_TILT_X, static_cast<int>(std::lround(s.tiltX)));
+            emit(EV_ABS, ABS_TILT_Y, static_cast<int>(std::lround(s.tiltY)));
+            if (s.contact != prev.contact) emit(EV_KEY, BTN_TOUCH, s.contact ? 1 : 0);
+            if (s.barrel != prev.barrel) emit(EV_KEY, BTN_STYLUS, s.barrel ? 1 : 0);
+            emit(EV_SYN, SYN_REPORT, 0);
+        } else {
+            emitLeave(was);
+        }
+        m_pen = s;
+        return true;
+    }
+
+    bool keys(const std::vector<std::string>& combo) override {
+        std::lock_guard<std::mutex> l(m_mutex);
+        if (!m_dpy) return false;
+        std::vector<KeyCode> codes;
+        for (const std::string& k : combo) {
+            KeySym sym = keysymFor(k);
+            KeyCode c = sym != NoSymbol ? XKeysymToKeycode(m_dpy, sym) : 0;
+            if (!c) return false;
+            codes.push_back(c);
+        }
+        for (KeyCode c : codes) XTestFakeKeyEvent(m_dpy, c, True, 0);
+        for (auto it = codes.rbegin(); it != codes.rend(); ++it) XTestFakeKeyEvent(m_dpy, *it, False, 0);
+        XFlush(m_dpy);
+        return true;
+    }
+
+private:
+    static constexpr int kAbsMax = 32767;
+    static constexpr int kPressureMax = 4095;
+    int m_uinput = -1;
+    std::string m_uinputError;
+    PenState m_pen;
+
+    void emit(int type, int code, int value) {
+        input_event ev{};
+        ev.type = static_cast<__u16>(type);
+        ev.code = static_cast<__u16>(code);
+        ev.value = value;
+        if (write(m_uinput, &ev, sizeof(ev)) < 0) { /* the device went away: nothing to do */ }
+    }
+
+    void emitLeave(const PenState& was) {
+        if (was.contact) emit(EV_KEY, BTN_TOUCH, 0);
+        if (was.barrel) emit(EV_KEY, BTN_STYLUS, 0);
+        emit(EV_ABS, ABS_PRESSURE, 0);
+        emit(EV_KEY, was.eraser ? BTN_TOOL_RUBBER : BTN_TOOL_PEN, 0);
+        emit(EV_SYN, SYN_REPORT, 0);
+    }
+
+    bool openPen() {
+        int fd = open("/dev/uinput", O_WRONLY | O_NONBLOCK | O_CLOEXEC);
+        if (fd < 0) fd = open("/dev/input/uinput", O_WRONLY | O_NONBLOCK | O_CLOEXEC);
+        if (fd < 0) {
+            m_uinputError = errno == ENOENT
+                ? "Pen tablet mode needs the uinput kernel module on this computer. Run: sudo modprobe uinput"
+                : "Pen tablet mode needs permission to create a virtual pen on this computer. See "
+                  "\"Pen tablet mode on Linux\" in Graphos' README (one command, then restart Graphos).";
+            return false;
+        }
+        bool ok = ioctl(fd, UI_SET_EVBIT, EV_KEY) >= 0 && ioctl(fd, UI_SET_EVBIT, EV_ABS) >= 0 &&
+                  ioctl(fd, UI_SET_EVBIT, EV_SYN) >= 0;
+        for (int key : {BTN_TOOL_PEN, BTN_TOOL_RUBBER, BTN_TOUCH, BTN_STYLUS}) ok = ok && ioctl(fd, UI_SET_KEYBIT, key) >= 0;
+        for (int abs : {ABS_X, ABS_Y, ABS_PRESSURE, ABS_TILT_X, ABS_TILT_Y}) ok = ok && ioctl(fd, UI_SET_ABSBIT, abs) >= 0;
+        ok = ok && ioctl(fd, UI_SET_PROPBIT, INPUT_PROP_DIRECT) >= 0;  // a screen tablet, mapped to the screen
+        // axis ranges, with a resolution (units per mm) as libinput wants for tablets
+        auto axis = [&](int code, int min, int max, int res) {
+            uinput_abs_setup a{};
+            a.code = static_cast<__u16>(code);
+            a.absinfo.minimum = min;
+            a.absinfo.maximum = max;
+            a.absinfo.resolution = res;
+            return ioctl(fd, UI_ABS_SETUP, &a) >= 0;
+        };
+        ok = ok && axis(ABS_X, 0, kAbsMax, 100) && axis(ABS_Y, 0, kAbsMax, 100) &&
+             axis(ABS_PRESSURE, 0, kPressureMax, 0) && axis(ABS_TILT_X, -90, 90, 0) && axis(ABS_TILT_Y, -90, 90, 0);
+        uinput_setup setup{};
+        setup.id.bustype = BUS_VIRTUAL;
+        setup.id.vendor = 0x1d6b;  // "Linux Foundation" virtual devices
+        setup.id.product = 0x0a01;
+        setup.id.version = 1;
+        std::snprintf(setup.name, UINPUT_MAX_NAME_SIZE, "Graphos phone pen");
+        ok = ok && ioctl(fd, UI_DEV_SETUP, &setup) >= 0 && ioctl(fd, UI_DEV_CREATE) >= 0;
+        if (!ok) {
+            close(fd);
+            m_uinputError = "Couldn't create a virtual pen on this computer (uinput). Is the kernel older than 4.5?";
+            return false;
+        }
+        m_uinput = fd;
+        return true;
+    }
+
+    static KeySym keysymFor(const std::string& k) {
+        static const std::pair<const char*, KeySym> names[] = {
+            {"mod", XK_Control_L}, {"ctrl", XK_Control_L}, {"alt", XK_Alt_L}, {"shift", XK_Shift_L},
+            {"win", XK_Super_L}, {"cmd", XK_Super_L}, {"meta", XK_Super_L},
+            {"tab", XK_Tab}, {"escape", XK_Escape}, {"enter", XK_Return}, {"backspace", XK_BackSpace},
+            {"delete", XK_Delete}, {"left", XK_Left}, {"right", XK_Right}, {"up", XK_Up}, {"down", XK_Down},
+        };
+        for (const auto& n : names)
+            if (k == n.first) return n.second;
+        if (k.size() >= 2 && k[0] == 'f') {
+            const int n = std::atoi(k.c_str() + 1);
+            if (n >= 1 && n <= 12) return XK_F1 + (n - 1);
+        }
+        return XStringToKeysym(k.c_str());  // letters, digits, bracketleft, minus, equal, space...
+    }
 };
 
 std::unique_ptr<Mouse> createMouse() { return std::make_unique<X11Mouse>(); }

@@ -409,6 +409,102 @@ private:
     }
     std::mutex m_mutex;
     float m_fx = 0, m_fy = 0, m_sx = 0, m_sy = 0;
+
+public:
+    // ---- pen tablet mode: a synthetic pen (Windows Ink), Windows 10 1809+ ----
+    // Loaded at run time so the app still starts on older Windows.
+    bool pen(const PenState& s, std::string& why) override {
+        std::lock_guard<std::mutex> l(m_mutex);
+        if (!m_penTried) {
+            m_penTried = true;
+            HMODULE user32 = GetModuleHandleW(L"user32.dll");
+            m_createPen = reinterpret_cast<CreatePenFn>(GetProcAddress(user32, "CreateSyntheticPointerDevice"));
+            m_injectPen = reinterpret_cast<InjectPenFn>(GetProcAddress(user32, "InjectSyntheticPointerInput"));
+            if (m_createPen && m_injectPen) m_penDevice = m_createPen(PT_PEN, 1, POINTER_FEEDBACK_DEFAULT);
+        }
+        if (!m_penDevice) {
+            why = "Pen tablet mode needs Windows 10 (version 1809) or newer on the computer.";
+            return false;
+        }
+        const PenState& was = m_pen;
+        if (!s.inRange && !was.inRange) return true;
+        // Windows wants every state change as its own event: lift before leaving, hover before touching
+        if (was.contact && !s.contact) inject(s.inRange ? s : was, POINTER_FLAG_INRANGE | POINTER_FLAG_UP);
+        if (s.inRange && s.contact && !was.contact) {
+            if (!was.inRange) inject(s, POINTER_FLAG_INRANGE | POINTER_FLAG_UPDATE);
+            inject(s, POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT | POINTER_FLAG_DOWN);
+        } else if (s.inRange && s.contact) {
+            inject(s, POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT | POINTER_FLAG_UPDATE);
+        } else if (s.inRange) {
+            inject(s, POINTER_FLAG_INRANGE | POINTER_FLAG_UPDATE);  // hovering
+        } else {
+            inject(was, POINTER_FLAG_UPDATE);  // out of range
+        }
+        m_pen = s;
+        return true;
+    }
+
+    bool keys(const std::vector<std::string>& combo) override {
+        std::vector<WORD> vks;
+        for (const std::string& k : combo) {
+            WORD vk = vkFor(k);
+            if (!vk) return false;
+            vks.push_back(vk);
+        }
+        std::vector<INPUT> in;
+        for (WORD vk : vks) in.push_back(keyInput(vk, true));
+        for (auto it = vks.rbegin(); it != vks.rend(); ++it) in.push_back(keyInput(*it, false));
+        SendInput(static_cast<UINT>(in.size()), in.data(), sizeof(INPUT));
+        return true;
+    }
+
+private:
+    using CreatePenFn = HANDLE(WINAPI*)(POINTER_INPUT_TYPE, ULONG, POINTER_FEEDBACK_MODE);
+    using InjectPenFn = BOOL(WINAPI*)(HANDLE, const POINTER_TYPE_INFO*, UINT32);
+    bool m_penTried = false;
+    CreatePenFn m_createPen = nullptr;
+    InjectPenFn m_injectPen = nullptr;
+    HANDLE m_penDevice = nullptr;  // an HSYNTHETICPOINTERDEVICE (declared by newer SDKs only)
+    PenState m_pen;
+
+    void inject(const PenState& s, POINTER_FLAGS flags) {
+        // the main monitor in physical pixels (SFML makes the process DPI aware)
+        const int w = GetSystemMetrics(SM_CXSCREEN), h = GetSystemMetrics(SM_CYSCREEN);
+        POINTER_TYPE_INFO info{};
+        info.type = PT_PEN;
+        POINTER_PEN_INFO& p = info.penInfo;
+        p.pointerInfo.pointerType = PT_PEN;
+        p.pointerInfo.pointerFlags = flags;
+        p.pointerInfo.ptPixelLocation.x = static_cast<LONG>(std::lround(s.x * (w - 1)));
+        p.pointerInfo.ptPixelLocation.y = static_cast<LONG>(std::lround(s.y * (h - 1)));
+        p.penMask = PEN_MASK_PRESSURE | PEN_MASK_TILT_X | PEN_MASK_TILT_Y;
+        p.pressure = (flags & POINTER_FLAG_INCONTACT) ? static_cast<UINT32>(std::clamp(std::lround(s.pressure * 1024.f), 1L, 1024L)) : 0;
+        p.tiltX = static_cast<INT32>(std::lround(s.tiltX));
+        p.tiltY = static_cast<INT32>(std::lround(s.tiltY));
+        if (s.barrel) p.penFlags |= PEN_FLAG_BARREL;
+        if (s.eraser) p.penFlags |= PEN_FLAG_INVERTED | ((flags & POINTER_FLAG_INCONTACT) ? PEN_FLAG_ERASER : 0);
+        m_injectPen(m_penDevice, &info, 1);
+    }
+
+    static WORD vkFor(const std::string& k) {
+        if (k.size() == 1 && k[0] >= 'a' && k[0] <= 'z') return static_cast<WORD>('A' + (k[0] - 'a'));
+        if (k.size() == 1 && k[0] >= '0' && k[0] <= '9') return static_cast<WORD>(k[0]);
+        if (k.size() >= 2 && k[0] == 'f') {
+            const int n = std::atoi(k.c_str() + 1);
+            if (n >= 1 && n <= 12) return static_cast<WORD>(VK_F1 + n - 1);
+        }
+        static const std::pair<const char*, WORD> names[] = {
+            {"mod", VK_LCONTROL}, {"ctrl", VK_LCONTROL}, {"alt", VK_LMENU}, {"shift", VK_LSHIFT},
+            {"win", VK_LWIN}, {"cmd", VK_LWIN}, {"meta", VK_LWIN},
+            {"bracketleft", VK_OEM_4}, {"bracketright", VK_OEM_6}, {"minus", VK_OEM_MINUS}, {"equal", VK_OEM_PLUS},
+            {"space", VK_SPACE}, {"tab", VK_TAB}, {"escape", VK_ESCAPE}, {"enter", VK_RETURN},
+            {"backspace", VK_BACK}, {"delete", VK_DELETE}, {"left", VK_LEFT}, {"right", VK_RIGHT},
+            {"up", VK_UP}, {"down", VK_DOWN},
+        };
+        for (const auto& n : names)
+            if (k == n.first) return n.second;
+        return 0;
+    }
 };
 
 std::unique_ptr<Mouse> createMouse() { return std::make_unique<WinMouse>(); }

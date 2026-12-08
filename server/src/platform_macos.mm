@@ -358,6 +358,7 @@ std::unique_ptr<ScreenCapture> createScreenCapture() { return std::make_unique<S
 // ---------------------------------------------------------------------------
 // Virtual key codes (the kVK_ values from Carbon's Events.h, which we don't otherwise need).
 constexpr CGKeyCode kKeyControl = 0x3B, kKeyCommand = 0x37, kKeyEqual = 0x18, kKeyMinus = 0x1B;
+constexpr CGKeyCode kKeyOption = 0x3A, kKeyShift = 0x38;
 constexpr CGKeyCode kKeyLeft = 0x7B, kKeyRight = 0x7C, kKeyDown = 0x7D, kKeyUp = 0x7E;
 
 class MacMouse : public Mouse {
@@ -489,6 +490,136 @@ private:
     Button m_lastButton = Button::Left;
     CGPoint m_lastClickPos = CGPointMake(-1000, -1000);
     std::chrono::steady_clock::time_point m_lastClick;
+
+public:
+    // ---- pen tablet mode: tablet events like a tablet driver posts them ----
+    // A proximity event when the pen comes near / leaves (pen or eraser), then mouse events
+    // marked as tablet points that carry pressure and tilt. Apps that support tablets (Krita,
+    // Photoshop, GIMP...) read those; others just see the mouse. Needs Accessibility, like the
+    // rest of mouse control.
+    bool pen(const PenState& s, std::string& /*why*/) override {
+        std::lock_guard<std::mutex> l(m_mutex);
+        const PenState was = m_pen;
+        if (!s.inRange && !was.inRange) return true;
+        if (was.inRange && s.inRange && was.eraser != s.eraser) {  // turned the pen around
+            if (was.contact) postTablet(kCGEventLeftMouseUp, was, false);
+            proximity(false, was.eraser);
+        }
+        const bool near = was.inRange && was.eraser == s.eraser;
+        if (s.inRange && !near) proximity(true, s.eraser);
+        const bool wasDown = near && was.contact;
+        if (s.inRange) {
+            CGEventType type = s.contact ? (wasDown ? kCGEventLeftMouseDragged : kCGEventLeftMouseDown)
+                                         : (wasDown ? kCGEventLeftMouseUp : kCGEventMouseMoved);
+            postTablet(type, s, s.contact);
+        } else {
+            if (was.contact) postTablet(kCGEventLeftMouseUp, was, false);
+            proximity(false, was.eraser);
+        }
+        m_pen = s;
+        m_leftDown = s.inRange && s.contact;
+        return true;
+    }
+
+    bool keys(const std::vector<std::string>& combo) override {
+        std::lock_guard<std::mutex> l(m_mutex);
+        std::vector<Modifier> mods;
+        CGKeyCode key = 0xFFFF;
+        CGEventFlags keyFlags = 0;
+        for (const std::string& k : combo) {
+            if (k == "mod" || k == "cmd" || k == "meta" || k == "win") mods.push_back({kKeyCommand, kCGEventFlagMaskCommand});
+            else if (k == "ctrl") mods.push_back({kKeyControl, kCGEventFlagMaskControl});
+            else if (k == "alt") mods.push_back({kKeyOption, kCGEventFlagMaskAlternate});
+            else if (k == "shift") mods.push_back({kKeyShift, kCGEventFlagMaskShift});
+            else {
+                key = keyCodeFor(k);
+                if (key == 0xFFFF) return false;
+                if (key >= kKeyLeft && key <= kKeyUp) keyFlags = kCGEventFlagMaskSecondaryFn | kCGEventFlagMaskNumericPad;
+            }
+        }
+        if (key == 0xFFFF) return false;
+        chordList(mods, key, keyFlags);
+        return true;
+    }
+
+private:
+    static constexpr int64_t kPenDeviceId = 0x47;  // any id, the same in proximity and point events
+    PenState m_pen;
+
+    CGPoint penPoint(const PenState& s) const {
+        CGRect b = CGDisplayBounds(CGMainDisplayID());
+        return CGPointMake(b.origin.x + s.x * (b.size.width - 1), b.origin.y + s.y * (b.size.height - 1));
+    }
+
+    void postTablet(CGEventType type, const PenState& s, bool contact) {
+        CGEventRef e = CGEventCreateMouseEvent(nullptr, type, penPoint(s), kCGMouseButtonLeft);
+        if (!e) return;
+        CGEventSetIntegerValueField(e, kCGMouseEventSubtype, kCGEventMouseSubtypeTabletPoint);
+        const double pressure = contact ? std::max(0.001, static_cast<double>(s.pressure)) : 0.0;
+        CGEventSetDoubleValueField(e, kCGMouseEventPressure, pressure);
+        CGEventSetDoubleValueField(e, kCGTabletEventPointPressure, pressure);
+        CGEventSetDoubleValueField(e, kCGTabletEventTiltX, s.tiltX / 90.0);
+        CGEventSetDoubleValueField(e, kCGTabletEventTiltY, s.tiltY / 90.0);
+        CGEventSetIntegerValueField(e, kCGTabletEventDeviceID, kPenDeviceId);
+        CGEventSetIntegerValueField(e, kCGTabletEventPointX, static_cast<int64_t>(s.x * 32767));
+        CGEventSetIntegerValueField(e, kCGTabletEventPointY, static_cast<int64_t>(s.y * 32767));
+        CGEventSetIntegerValueField(e, kCGTabletEventPointButtons, (contact ? 1 : 0) | (s.barrel ? 2 : 0));
+        if (type == kCGEventLeftMouseDown || type == kCGEventLeftMouseUp) CGEventSetIntegerValueField(e, kCGMouseEventClickState, 1);
+        CGEventPost(kCGHIDEventTap, e);
+        CFRelease(e);
+    }
+
+    void proximity(bool enter, bool eraser) {
+        CGEventRef e = CGEventCreate(nullptr);
+        if (!e) return;
+        CGEventSetType(e, kCGEventTabletProximity);
+        CGEventSetIntegerValueField(e, kCGTabletProximityEventVendorID, 0x1d6b);
+        CGEventSetIntegerValueField(e, kCGTabletProximityEventTabletID, 1);
+        CGEventSetIntegerValueField(e, kCGTabletProximityEventPointerID, eraser ? 2 : 1);
+        CGEventSetIntegerValueField(e, kCGTabletProximityEventDeviceID, kPenDeviceId);
+        CGEventSetIntegerValueField(e, kCGTabletProximityEventSystemTabletID, 1);
+        CGEventSetIntegerValueField(e, kCGTabletProximityEventVendorPointerType, eraser ? 0x080A : 0x0802);
+        CGEventSetIntegerValueField(e, kCGTabletProximityEventPointerType, eraser ? 3 : 1);  // NX_TABLET_POINTER_ERASER / _PEN
+        // device id, abs x/y, buttons, tilt x/y, pressure (NX_TABLET_CAPABILITY_* bits)
+        CGEventSetIntegerValueField(e, kCGTabletProximityEventCapabilityMask, 0x0001 | 0x0002 | 0x0004 | 0x0040 | 0x0080 | 0x0100 | 0x0400);
+        CGEventSetIntegerValueField(e, kCGTabletProximityEventEnterProximity, enter ? 1 : 0);
+        CGEventPost(kCGHIDEventTap, e);
+        CFRelease(e);
+    }
+
+    void chordList(const std::vector<Modifier>& mods, CGKeyCode key, CGEventFlags keyFlags) {
+        CGEventFlags flags = 0;
+        for (const Modifier& m : mods) {
+            flags |= m.flag;
+            postKey(m.key, true, flags);
+        }
+        postKey(key, true, flags | keyFlags);
+        postKey(key, false, flags | keyFlags);
+        for (auto it = mods.rbegin(); it != mods.rend(); ++it) {
+            flags &= ~it->flag;
+            postKey(it->key, false, flags);
+        }
+    }
+
+    // US layout key positions (kVK_ANSI_* and friends from Carbon's Events.h)
+    static CGKeyCode keyCodeFor(const std::string& k) {
+        static const std::pair<const char*, CGKeyCode> names[] = {
+            {"a", 0x00}, {"s", 0x01}, {"d", 0x02}, {"f", 0x03}, {"h", 0x04}, {"g", 0x05}, {"z", 0x06},
+            {"x", 0x07}, {"c", 0x08}, {"v", 0x09}, {"b", 0x0B}, {"q", 0x0C}, {"w", 0x0D}, {"e", 0x0E},
+            {"r", 0x0F}, {"y", 0x10}, {"t", 0x11}, {"1", 0x12}, {"2", 0x13}, {"3", 0x14}, {"4", 0x15},
+            {"6", 0x16}, {"5", 0x17}, {"equal", 0x18}, {"9", 0x19}, {"7", 0x1A}, {"minus", 0x1B},
+            {"8", 0x1C}, {"0", 0x1D}, {"bracketright", 0x1E}, {"o", 0x1F}, {"u", 0x20},
+            {"bracketleft", 0x21}, {"i", 0x22}, {"p", 0x23}, {"enter", 0x24}, {"l", 0x25}, {"j", 0x26},
+            {"k", 0x28}, {"n", 0x2D}, {"m", 0x2E}, {"tab", 0x30}, {"space", 0x31},
+            {"backspace", 0x33}, {"escape", 0x35}, {"delete", 0x75}, {"left", kKeyLeft},
+            {"right", kKeyRight}, {"down", kKeyDown}, {"up", kKeyUp}, {"f1", 0x7A}, {"f2", 0x78},
+            {"f3", 0x63}, {"f4", 0x76}, {"f5", 0x60}, {"f6", 0x61}, {"f7", 0x62}, {"f8", 0x64},
+            {"f9", 0x65}, {"f10", 0x6D}, {"f11", 0x67}, {"f12", 0x6F},
+        };
+        for (const auto& n : names)
+            if (k == n.first) return n.second;
+        return 0xFFFF;
+    }
 };
 
 std::unique_ptr<Mouse> createMouse() { return std::make_unique<MacMouse>(); }
