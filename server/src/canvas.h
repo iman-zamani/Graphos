@@ -33,6 +33,7 @@ public:
     void penUp();
     void clear();
     void undo();
+    void removeStroke(std::size_t fromEnd);  // 0 = the last stroke
     bool hasInk() const { return !m_strokes.empty() || m_drawing; }
 
     // Once per frame. Returns true if anything changed; `dirty` is the area to re-show.

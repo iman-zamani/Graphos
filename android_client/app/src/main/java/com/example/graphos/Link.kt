@@ -68,6 +68,14 @@ object Link {
     private val _remoteCleared = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
     val remoteCleared: SharedFlow<Unit> = _remoteCleared
 
+    /** What the connected computer supports beyond the 1.x protocol (its CAPS line), e.g. "retract". */
+    private val _caps = MutableStateFlow<Set<String>>(emptySet())
+    val caps: StateFlow<Set<String>> = _caps
+
+    /** Messages from the computer to show to the user (NOTE lines). */
+    private val _notes = MutableSharedFlow<String>(extraBufferCapacity = 4)
+    val notes: SharedFlow<String> = _notes
+
     var computer: Computer? = null
         private set
 
@@ -193,6 +201,7 @@ object Link {
                             else -> throw IOException("unexpected reply")
                         }
                     }
+                    _caps.value = emptySet()  // until this computer's CAPS line arrives (older ones send none)
                     everConnected = true
                     failures = 0
                     socket.soTimeout = 8000  // the computer answers PING every 2 s
@@ -260,6 +269,8 @@ object Link {
                     _remoteCleared.tryEmit(Unit)
                 }
                 line == "BYE" -> return "The computer ended the session."
+                line.startsWith("CAPS") -> _caps.value = line.split(" ").drop(1).filter { it.isNotEmpty() }.toSet()
+                line.startsWith("NOTE ") -> _notes.tryEmit(line.substring(5))
                 else -> Unit  // PONG etc.: any data resets the read timeout
             }
         }
@@ -301,7 +312,7 @@ object Link {
         }
 
         fun remember(cmd: String) {
-            val isDrawing = cmd.isNotEmpty() && cmd[0] in "SDMUCZ" && (cmd.length == 1 || cmd[1] == ' ')
+            val isDrawing = cmd.isNotEmpty() && cmd[0] in "SDMUCZX" && (cmd.length == 1 || cmd[1] == ' ')
             if (!isDrawing) return
             if (cmd.startsWith("S ")) style = cmd
             // a straight line only needs its latest end point
@@ -309,13 +320,25 @@ object Link {
                 cmds[cmds.size - 1] = cmd
                 return
             }
-            when (cmd) {
-                "C" -> clear()
-                "Z" -> {  // drop the last stroke instead of storing the undo
-                    val start = cmds.indexOfLast { it.startsWith("D ") }
-                    if (start >= 0) cmds.subList(start, cmds.size).clear()
-                }
+            when {
+                cmd == "C" -> clear()
+                cmd == "Z" -> removeStroke(0)  // drop the stroke instead of storing the undo
+                cmd.startsWith("X ") -> cmd.substring(2).trim().toIntOrNull()?.let { removeStroke(it) }
                 else -> cmds.add(cmd)
+            }
+        }
+
+        /** Removes the [fromEnd]-th last stroke (its D..U), keeping the styles around it. */
+        private fun removeStroke(fromEnd: Int) {
+            if (fromEnd < 0) return
+            var seen = -1
+            for (i in cmds.indices.reversed()) {
+                if (!cmds[i].startsWith("D ")) continue
+                if (++seen < fromEnd) continue
+                var end = i + 1
+                while (end < cmds.size && cmds[end] != "U") end++
+                cmds.subList(i, minOf(end + 1, cmds.size)).clear()
+                return
             }
         }
     }

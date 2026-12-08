@@ -478,6 +478,7 @@ void Server::handleConnection(std::shared_ptr<sf::TcpSocket> socket) {
     session->name = name;
     session->sendText("OK " + token + " " + std::to_string(m_screen.x) + " " + std::to_string(m_screen.y) + " " +
                       m_name + "\n");
+    session->sendText("CAPS " + capabilities() + "\n");
     runSession(session);
 }
 
@@ -521,6 +522,11 @@ void Server::runSession(std::shared_ptr<Session> s) {
     }).detach();
 }
 
+// Words for the CAPS line: features this desktop understands beyond the 1.x protocol.
+std::string Server::capabilities() const {
+    return "retract";
+}
+
 void Server::handleLine(Session& s, const std::string& line) {
     if (line.empty()) return;
     std::istringstream in(line);
@@ -545,6 +551,11 @@ void Server::handleLine(Session& s, const std::string& line) {
         push({DrawEvent::Clear});
     } else if (cmd == "Z") {
         push({DrawEvent::Undo});
+    } else if (cmd == "X") {
+        DrawEvent e;
+        e.type = DrawEvent::Retract;
+        if (!(in >> e.index) || e.index < 0) return;
+        push(e);
     } else if (cmd == "S") {
         std::string hex, tool;
         float w = 0;

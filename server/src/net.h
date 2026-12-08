@@ -14,6 +14,8 @@
 //                                    (a Line stroke is one line from D to the latest M)
 //     D x y | M x y | U              pen down / move / up (x, y in 0..1)
 //     C | Z                          clear / undo last stroke
+//     X <k>                          retract a stroke: the k-th from the end (0 = the last one).
+//                                    Sent by palm rejection when a stroke turns out to be a palm.
 //     PV 0|1|2                       stop / start sending the screen preview (2: sharper, for a
 //                                    phone that shows it as a full mirror)
 //     MA x y                         move mouse to (0..1)
@@ -28,6 +30,9 @@
 //   desktop -> phone
 //     WAIT                           waiting for the user to approve this phone on the desktop
 //     OK <token> <screenW> <screenH> <computer name>
+//     CAPS <word>...                 right after OK: what this version supports (retract, ...).
+//                                    Older desktops don't send it; phones ignore unknown lines.
+//     NOTE <text>                    a message to show on the phone
 //     DENY | BUSY | BYE | PONG
 //     CLR                            drawing was cleared on the desktop
 //     FRAME <bytes> <w> <h>\n<JPEG bytes>
@@ -49,8 +54,9 @@ constexpr unsigned short kTcpPort = 5557;
 constexpr unsigned short kProbePort = 5556;
 
 struct DrawEvent {
-    enum Type { Style, Down, Move, Up, Clear, Undo } type = Move;
+    enum Type { Style, Down, Move, Up, Clear, Undo, Retract } type = Move;
     float x = 0.f, y = 0.f;  // normalised 0..1
+    int index = 0;           // Retract: which stroke, counted from the end
     StrokeStyle style;       // width is normalised to the screen height
 };
 
@@ -58,6 +64,7 @@ class Server {
 public:
     Server(Config& config, platform::Mouse* mouse, sf::Vector2u screenSize, std::string name);
     void start();
+    std::string capabilities() const;
 
     void takeDrawEvents(std::vector<DrawEvent>& out);
 

@@ -200,6 +200,13 @@ void Canvas::undo() {
     rebuild();
 }
 
+void Canvas::removeStroke(std::size_t fromEnd) {
+    if (m_drawing) penUp();
+    if (fromEnd >= m_strokes.size()) return;
+    m_strokes.erase(m_strokes.end() - 1 - static_cast<std::ptrdiff_t>(fromEnd));
+    rebuild();
+}
+
 void Canvas::rebuild() {
     m_base.clear(sf::Color::Transparent);
     m_base.display();

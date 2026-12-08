@@ -329,6 +329,7 @@ int main() {
                 case DrawEvent::Up: canvas.penUp(); break;
                 case DrawEvent::Clear: canvas.clear(); break;
                 case DrawEvent::Undo: canvas.undo(); break;
+                case DrawEvent::Retract: canvas.removeStroke(static_cast<std::size_t>(e.index)); break;
             }
         }
         events.clear();

@@ -45,4 +45,27 @@ class LinkHistoryTest {
     fun mouseAndPingAreNotKept() {
         assertEquals(listOf("D 0.1 0.1"), history("PING", "MA 0.5 0.5", "MR 1 2", "D 0.1 0.1", "PV 1"))
     }
+
+    @Test
+    fun undoKeepsAStyleChosenAfterTheLastStroke() {
+        assertEquals(
+            listOf("S 0a84ffff 0.01000 P", "S ff3b30ff 0.02000 P"),
+            history("S 0a84ffff 0.01000 P", "D 0.1 0.1", "M 0.2 0.2", "U", "S ff3b30ff 0.02000 P", "Z"),
+        )
+    }
+
+    @Test
+    fun retractRemovesTheChosenStrokeOnly() {
+        // three strokes; the palm was the middle one (1 from the end)
+        assertEquals(
+            listOf("S 0a84ffff 0.01000 P", "D 0.1 0.1", "U", "D 0.3 0.3", "U"),
+            history("S 0a84ffff 0.01000 P", "D 0.1 0.1", "U", "D 0.2 0.2", "M 0.25 0.25", "U", "D 0.3 0.3", "U", "X 1"),
+        )
+        assertEquals(
+            listOf("S 0a84ffff 0.01000 P", "D 0.1 0.1", "U"),
+            history("S 0a84ffff 0.01000 P", "D 0.1 0.1", "U", "D 0.2 0.2", "U", "X 0"),
+        )
+        // out of range: nothing happens
+        assertEquals(listOf("D 0.1 0.1", "U"), history("D 0.1 0.1", "U", "X 3"))
+    }
 }
