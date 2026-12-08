@@ -16,6 +16,7 @@ android {
         // CI passes these in; local builds fall back to 1 / "1.0".
         versionCode = System.getenv("VERSION_CODE")?.toIntOrNull() ?: 1
         versionName = System.getenv("VERSION_NAME") ?: "1.0"
+        resValue("string", "app_name", "Graphos")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -32,6 +33,13 @@ android {
                 keyPassword = System.getenv("SIGNING_KEY_PASSWORD")
             }
         }
+    }
+
+    // Beta builds (a version with a suffix, e.g. 1.3.0-beta.1) are a separate app, "Graphos Beta",
+    // so testers can keep the stable app installed next to it.
+    if ((System.getenv("VERSION_NAME") ?: "").contains("-")) {
+        defaultConfig.applicationIdSuffix = ".beta"
+        defaultConfig.resValue("string", "app_name", "Graphos Beta")
     }
 
     buildTypes {

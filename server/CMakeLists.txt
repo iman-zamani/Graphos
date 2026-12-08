@@ -16,6 +16,8 @@ endif()
 
 # The version shown in the app; CI passes the git tag.
 set(GRAPHOS_VERSION "${PROJECT_VERSION}" CACHE STRING "Version string shown in the app")
+# Bundle versions must be plain numbers: 1.3.0-beta.1 -> 1.3.0
+string(REGEX MATCH "^[0-9]+(\\.[0-9]+)*" GRAPHOS_VERSION_NUMBER "${GRAPHOS_VERSION}")
 
 # ---------------------------------------------------------------------------
 # Dependencies, all built from source and linked statically
@@ -102,8 +104,8 @@ if(APPLE)
     add_executable(Graphos MACOSX_BUNDLE ${SOURCES})
     set_target_properties(Graphos PROPERTIES
         MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/packaging/macos/Info.plist.in"
-        MACOSX_BUNDLE_BUNDLE_VERSION "${GRAPHOS_VERSION}"
-        MACOSX_BUNDLE_SHORT_VERSION_STRING "${GRAPHOS_VERSION}")
+        MACOSX_BUNDLE_BUNDLE_VERSION "${GRAPHOS_VERSION_NUMBER}"
+        MACOSX_BUNDLE_SHORT_VERSION_STRING "${GRAPHOS_VERSION_NUMBER}")
 else()
     add_executable(Graphos ${SOURCES})
 endif()

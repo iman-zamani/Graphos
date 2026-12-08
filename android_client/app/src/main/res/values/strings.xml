@@ -1,5 +1,4 @@
 <resources>
-    <string name="app_name">Graphos</string>
     <string name="servers_subtitle">Draw on your computer\'s screen</string>
     <string name="searching">Looking for computers on this Wi-Fi…</string>
     <string name="empty_hint">Open Graphos on your computer. Both devices must be on the same Wi-Fi. Not showing up? Enter the address shown in the Graphos window.</string>

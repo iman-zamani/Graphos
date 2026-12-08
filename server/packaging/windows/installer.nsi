@@ -6,6 +6,9 @@ Unicode true
 !ifndef VERSION
   !define VERSION "1.2.1"
 !endif
+!ifndef VERSION_NUMBER  ; plain numbers for the file version (VERSION may be e.g. 1.3.0-beta.1)
+  !define VERSION_NUMBER "${VERSION}"
+!endif
 !ifndef EXE
   !define EXE "Graphos.exe"
 !endif
@@ -36,10 +39,10 @@ SetCompressor /SOLID lzma
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "English"
 
-VIProductVersion "${VERSION}.0"
+VIProductVersion "${VERSION_NUMBER}.0"
 VIAddVersionKey "ProductName" "Graphos"
 VIAddVersionKey "FileDescription" "Graphos installer"
-VIAddVersionKey "FileVersion" "${VERSION}"
+VIAddVersionKey "FileVersion" "${VERSION_NUMBER}"
 VIAddVersionKey "ProductVersion" "${VERSION}"
 VIAddVersionKey "LegalCopyright" "MIT License"
 
