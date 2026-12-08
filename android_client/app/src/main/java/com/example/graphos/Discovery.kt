@@ -8,6 +8,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.isActive
@@ -16,6 +17,7 @@ import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.Socket
 import java.net.SocketTimeoutException
 
 /** A computer running Graphos. */
@@ -25,6 +27,8 @@ data class Computer(
     val host: String,
     val port: Int = 5557,
     val lastSeen: Long = SystemClock.elapsedRealtime(),
+    /** Reached over the USB cable (adb reverse to this phone's localhost), not Wi-Fi. */
+    val usb: Boolean = false,
 )
 
 /**
@@ -32,6 +36,9 @@ data class Computer(
  * on port 5555, and every 2 s also asks ("GRAPHOS? 2" to port 5556), which the desktop answers
  * directly. The socket is bound to the Wi-Fi network so a VPN can't swallow the packets.
  * Reference counted: every started screen calls [start]/[stop].
+ *
+ * USB: when the computer has "Connect phones by USB cable" on, it forwards this phone's
+ * localhost:5557 to itself over the cable (adb reverse). Every 2 s we ask there too.
  */
 object Discovery {
     private val _computers = MutableStateFlow<List<Computer>>(emptyList())
@@ -39,7 +46,17 @@ object Discovery {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var job: Job? = null
+    private var usbJob: Job? = null
     private var users = 0
+    private var wifiFound: List<Computer> = emptyList()
+    private var usbFound: Computer? = null
+
+    @Synchronized
+    private fun publish(wifi: List<Computer>? = null, usb: Computer? = usbFound) {
+        if (wifi != null) wifiFound = wifi
+        usbFound = usb
+        _computers.value = listOfNotNull(usbFound) + wifiFound
+    }
 
     @Synchronized
     fun start(context: Context) {
@@ -47,6 +64,7 @@ object Discovery {
         if (job?.isActive == true) return
         val app = context.applicationContext
         job = scope.launch { listen(app) }
+        usbJob = scope.launch { probeUsb() }
     }
 
     @Synchronized
@@ -55,10 +73,36 @@ object Discovery {
         if (users == 0) {
             job?.cancel()
             job = null
+            usbJob?.cancel()
+            usbJob = null
+            publish(emptyList(), null)
         }
     }
 
-    fun find(id: String): Computer? = _computers.value.firstOrNull { it.id == id }
+    fun find(id: String, usb: Boolean = false): Computer? = _computers.value.firstOrNull { it.id == id && it.usb == usb }
+
+    /** Asks "GRAPHOS? 2" on localhost:5557, which only answers when adb forwards it to a computer. */
+    private suspend fun probeUsb() {
+        while (currentCoroutineContext().isActive) {
+            publish(usb = probeUsbOnce())
+            delay(2000)
+        }
+    }
+
+    internal fun probeUsbOnce(port: Int = 5557): Computer? = runCatching {
+        Socket().use { s ->
+            s.connect(InetSocketAddress("127.0.0.1", port), 400)
+            s.soTimeout = 1500
+            s.getOutputStream().apply { write("GRAPHOS? 2\n".toByteArray()); flush() }
+            val line = s.getInputStream().bufferedReader().readLine()?.trim() ?: return@use null
+            val p = line.split(" ", limit = 5)
+            if (p.size == 5 && p[0] == "GRAPHOS" && p[1] == "2") {
+                Computer(id = p[2], name = p[4].ifBlank { "Computer" }, host = "127.0.0.1", port = p[3].toIntOrNull() ?: port, usb = true)
+            } else {
+                null
+            }
+        }
+    }.getOrNull()
 
     private suspend fun listen(context: Context) {
         val wifi = context.getSystemService(Context.WIFI_SERVICE) as WifiManager
@@ -105,14 +149,14 @@ object Discovery {
                     }
                     val now = SystemClock.elapsedRealtime()
                     found.values.removeAll { now - it.lastSeen > 5000 }
-                    _computers.value = found.values.sortedBy { it.name.lowercase() }
+                    publish(found.values.sortedBy { it.name.lowercase() })
                 }
             }
         } catch (_: Exception) {
             // port busy or no network; screens show "no computers found"
         } finally {
             lock.release()
-            _computers.value = emptyList()
+            publish(emptyList())
         }
     }
 }

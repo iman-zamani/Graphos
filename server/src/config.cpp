@@ -41,6 +41,8 @@ void Config::load() {
             ss >> m_shareScreen;
         } else if (key == "allow_mouse") {
             ss >> m_allowMouse;
+        } else if (key == "allow_usb") {
+            ss >> m_allowUsb;
         } else if (key == "device") {
             PairedDevice d;
             ss >> d.id >> d.token;
@@ -65,6 +67,7 @@ void Config::saveLocked() {
     out << "server_id " << m_serverId << "\n";
     out << "share_screen " << m_shareScreen << "\n";
     out << "allow_mouse " << m_allowMouse << "\n";
+    out << "allow_usb " << m_allowUsb << "\n";
     for (const auto& d : m_devices) out << "device " << d.id << " " << d.token << " " << d.name << "\n";
 }
 
@@ -73,6 +76,8 @@ bool Config::shareScreen() const { std::lock_guard<std::mutex> l(m_mutex); retur
 bool Config::allowMouse() const { std::lock_guard<std::mutex> l(m_mutex); return m_allowMouse; }
 void Config::setShareScreen(bool v) { std::lock_guard<std::mutex> l(m_mutex); m_shareScreen = v; saveLocked(); }
 void Config::setAllowMouse(bool v) { std::lock_guard<std::mutex> l(m_mutex); m_allowMouse = v; saveLocked(); }
+bool Config::allowUsb() const { std::lock_guard<std::mutex> l(m_mutex); return m_allowUsb; }
+void Config::setAllowUsb(bool v) { std::lock_guard<std::mutex> l(m_mutex); m_allowUsb = v; saveLocked(); }
 
 bool Config::isPaired(const std::string& id, const std::string& token) const {
     std::lock_guard<std::mutex> lock(m_mutex);

@@ -21,6 +21,8 @@ public:
     bool allowMouse() const;
     void setShareScreen(bool v);
     void setAllowMouse(bool v);
+    bool allowUsb() const;
+    void setAllowUsb(bool v);
 
     bool isPaired(const std::string& id, const std::string& token) const;
     std::string pair(const std::string& id, const std::string& name); // returns the new token
@@ -35,5 +37,6 @@ private:
     std::string m_serverId;
     bool m_shareScreen = true;
     bool m_allowMouse = true;
+    bool m_allowUsb = false;
     std::vector<PairedDevice> m_devices;
 };

@@ -160,7 +160,7 @@ object Link {
         var everConnected = false
         var failures = 0
         while (currentCoroutineContext().isActive) {
-            val host = Discovery.find(target.id)?.host ?: target.host  // the IP may change
+            val host = Discovery.find(target.id, target.usb)?.host ?: target.host  // the IP may change
             _state.value = if (everConnected) State.Reconnecting(target.name) else State.Connecting(target.name)
             var ended: String? = null
             try {

@@ -4,6 +4,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 
@@ -83,5 +84,14 @@ class LinkEndToEndTest {
 
         Link.disconnect()
         assertEquals(Link.State.Idle, Link.state.value)
+    }
+
+    /** USB mode: the computer answers the phone's probe on its TCP port (what adb reverse forwards). */
+    @Test
+    fun usbProbe() {
+        assumeTrue(System.getenv("GRAPHOS_E2E") == "1")
+        val c = Discovery.probeUsbOnce()
+        assertTrue("found over USB: $c", c != null && c.usb && c.host == "127.0.0.1" && c.id.isNotEmpty())
+        assertEquals(null, Discovery.probeUsbOnce(port = 5599))  // nothing there
     }
 }

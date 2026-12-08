@@ -4,7 +4,8 @@
 // Discovery: every second the desktop broadcasts on UDP 5555, out of every network interface:
 //     GRAPHOS 2 <serverId> <tcpPort> <computer name>
 // The phone may also broadcast "GRAPHOS? 2" to UDP 5556; the desktop answers it directly
-// with the same line.
+// with the same line. Over USB (adb reverse) the phone sends "GRAPHOS? 2" as the first line on
+// TCP 5557 instead, and gets that line back.
 //
 // Session: one TCP connection (port 5557), text lines in both directions, plus binary JPEG frames.
 //   phone -> desktop

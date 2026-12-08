@@ -429,6 +429,10 @@ void Server::handleConnection(std::shared_ptr<sf::TcpSocket> socket) {
     std::string line;
     if (conn->readLine(line, sf::seconds(5)) != 1) return;
 
+    if (line == "GRAPHOS? 2") {  // a phone looking for us over USB (adb reverse): introduce ourselves
+        conn->send(announcement() + "\n");
+        return;
+    }
     std::istringstream in(line);
     std::string cmd, version, id, token, name;
     in >> cmd >> version >> id >> token;

@@ -3,6 +3,7 @@
 #include "config.h"
 #include "net.h"
 #include "platform.h"
+#include "usb.h"
 
 #include <imgui-SFML.h>
 #include <imgui.h>
@@ -99,7 +100,7 @@ struct PanelState {
 };
 
 void drawPanel(sf::RenderWindow& window, Server& server, Config& config, Canvas& canvas, ImFont* title,
-               PanelState& ps, const std::string& computer) {
+               PanelState& ps, const std::string& computer, UsbBridge& usb) {
     ImGui::SetNextWindowPos(ImVec2(0, 0));
     ImGui::SetNextWindowSize(ImVec2(static_cast<float>(window.getSize().x), static_cast<float>(window.getSize().y)));
     ImGui::Begin("Graphos", nullptr,
@@ -168,6 +169,18 @@ void drawPanel(sf::RenderWindow& window, Server& server, Config& config, Canvas&
     hint("A faint preview so you can see where you draw.");
     bool mouse = config.allowMouse();
     if (ImGui::Checkbox("Let the phone control the mouse", &mouse)) config.setAllowMouse(mouse);
+    hint("Also lets the phone work as a pen tablet in drawing apps.");
+    bool cable = config.allowUsb();
+    if (ImGui::Checkbox("Connect phones by USB cable", &cable)) {
+        config.setAllowUsb(cable);
+        usb.setEnabled(cable);
+    }
+    if (cable) {
+        const std::string st = usb.status();
+        hint("%s", st.empty() ? "Looking for phones..." : st.c_str());
+    } else {
+        hint("Lowest latency. Needs USB debugging on the phone and adb on this computer.");
+    }
     if (!st.captureError.empty() && st.connected && share) {
         ImGui::PushStyleColor(ImGuiCol_Text, kWarn);
         ImGui::TextWrapped("%s", st.captureError.c_str());
@@ -300,6 +313,8 @@ int main() {
     auto mouse = platform::createMouse();
     Server server(config, mouse.get(), screen, computer);
     server.start();
+    UsbBridge usb(kTcpPort);
+    usb.setEnabled(config.allowUsb());
 
     PanelState ps;
     std::vector<DrawEvent> events;
@@ -348,7 +363,7 @@ int main() {
 
         // ---- control panel ----
         ImGui::SFML::Update(panel, clock.restart());
-        drawPanel(panel, server, config, canvas, title, ps, computer);
+        drawPanel(panel, server, config, canvas, title, ps, computer, usb);
         panel.clear(kBackground);
         ImGui::SFML::Render(panel);
         panel.display();

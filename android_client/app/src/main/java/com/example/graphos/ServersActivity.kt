@@ -67,9 +67,8 @@ class ServersActivity : AppCompatActivity() {
         for (c in computers) {
             val item = LayoutInflater.from(this).inflate(R.layout.item_computer, b.list, false)
             item.findViewById<TextView>(R.id.name).text = c.name
-            item.findViewById<TextView>(R.id.detail).setText(
-                if (prefs.token(c.id) != null) R.string.paired else R.string.new_computer
-            )
+            val state = getString(if (prefs.token(c.id) != null) R.string.paired else R.string.new_computer)
+            item.findViewById<TextView>(R.id.detail).text = if (c.usb) getString(R.string.via_usb, state) else state
             item.setOnClickListener { connect(c) }
             b.list.addView(item)
         }
