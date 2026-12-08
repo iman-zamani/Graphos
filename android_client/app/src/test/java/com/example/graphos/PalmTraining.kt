@@ -71,7 +71,8 @@ object PalmData {
 
     /**
      * Labels a guided recording: the user traced [TouchSession.target] with the pen, so the
-     * contact that followed the target line is the pen and every other contact is not.
+     * contact that followed the target line is the pen (0), still or short contacts elsewhere
+     * are palms / stray touches (1), and real strokes drawn off the line are left out (-1).
      */
     fun labelByTarget(session: TouchSession): List<Int> {
         val target = session.target
@@ -91,8 +92,16 @@ object PalmData {
         for (track in order) {
             val near = track.count { distToPolyline(it.x, it.y, target) < tolPx }.toFloat() / track.size
             val path = track.zipWithNext { a, b -> hypot(b.x - a.x, b.y - a.y) }.sum()
-            // a pen piece: mostly on the line, and actually drawing along it (or a short piece of it)
-            labels.add(if (near > 0.8f && (path > 0.05f * lineLen || path > 3f / session.mmPerPx)) 0 else 1)
+            val pathMm = path * session.mmPerPx
+            labels.add(
+                when {
+                    // the pen: mostly on the line, and actually drawing along it
+                    near > 0.8f && (path > 0.05f * lineLen || pathMm > 3f) -> 0
+                    // off the line but clearly drawing: someone drew elsewhere; unclear, not used
+                    pathMm > 10f -> -1
+                    else -> 1  // palm, knuckle, grip, stray tap
+                },
+            )
         }
         return labels
     }

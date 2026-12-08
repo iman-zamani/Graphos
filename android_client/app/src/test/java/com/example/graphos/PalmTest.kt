@@ -62,7 +62,7 @@ object ArbiterRun {
         for (s in strokes) if (!s.gone) drawn[s.who] = true
         var pens = 0; var keptPen = 0; var palms = 0; var keptPalm = 0
         for ((k, l) in labels.withIndex()) {
-            if (l == 0) { pens++; if (drawn[k] == true) keptPen++ } else { palms++; if (drawn[k] == true) keptPalm++ }
+            if (l == 0) { pens++; if (drawn[k] == true) keptPen++ } else if (l == 1) { palms++; if (drawn[k] == true) keptPalm++ }
         }
         return Result(keptPen, pens, keptPalm, palms, retracts, drawn)
     }
@@ -89,6 +89,80 @@ class PalmTest {
         assetPath.parentFile.mkdirs()
         assetPath.bufferedWriter().use { trainer.model().write(it) }
         println("wrote ${assetPath.absolutePath}")
+    }
+
+    private fun recordings(dir: String): List<TouchSession> {
+        val files = File(dir).walkTopDown().filter { it.isFile && it.name.endsWith(".txt") }.sorted().toList()
+        val out = ArrayList<TouchSession>()
+        for (f in files) {
+            val list = runCatching { f.bufferedReader().use { TouchSession.readAll(it) } }.getOrElse {
+                println("skipping ${f.name}: ${it.message}"); emptyList()
+            }
+            var pens = 0; var palms = 0
+            for (s in list) {
+                if (s.target.size < 2) continue
+                s.labels = PalmData.labelByTarget(s)
+                pens += s.labels.count { it == 0 }; palms += s.labels.count { it == 1 }
+                out.add(s)
+            }
+            println("${f.name}: ${list.size} lines, ${list.firstOrNull()?.device ?: ""}, $pens pen strokes, $palms other touches")
+        }
+        return out
+    }
+
+    private fun report(name: String, sessions: List<TouchSession>, score: (FloatArray) -> Float) {
+        var pens = 0; var kept = 0; var palms = 0; var left = 0
+        for (s in sessions) {
+            val r = ArbiterRun.run(s, score)
+            pens += r.pens; kept += r.keptPen; palms += r.palms; left += r.keptPalm
+        }
+        println("%-22s pen strokes kept %5.1f%% (%d)   palm/stray touches left on screen %5.1f%% (%d)".format(
+            name, 100f * kept / maxOf(1, pens), pens, 100f * left / maxOf(1, palms), palms))
+    }
+
+    /**
+     * Trains on your recordings (plus simulated sessions, so rare cases stay covered) and writes
+     * src/main/assets/palm_model.txt. See tools/palm/README.md.
+     *   PALM_RECORDINGS=/path/to/folder ./gradlew :app:testDebugUnitTest --tests '*PalmTest.trainFromRecordings'
+     */
+    @Test
+    fun trainFromRecordings() {
+        val dir = System.getenv("PALM_RECORDINGS")
+        assumeTrue(dir != null)
+        val all = recordings(dir!!)
+        require(all.isNotEmpty()) { "no recordings with a target line in $dir" }
+        val test = all.filterIndexed { i, _ -> i % 5 == 4 }
+        val train = all.filterIndexed { i, _ -> i % 5 != 4 }
+        val synthetic = ArrayList<PalmData.Row>()
+        val rnd = Random(2026)
+        repeat(600) { synthetic.addAll(PalmData.rows(SyntheticTouches.session(rnd))) }
+        fun fit(sessions: List<TouchSession>): PalmModel {
+            val real = sessions.flatMap { PalmData.rows(it) }
+            val copies = maxOf(1, synthetic.size / maxOf(1, real.size))  // real data counts as much as all the simulated
+            val rows = ArrayList<PalmData.Row>(synthetic)
+            repeat(copies) { rows.addAll(real) }
+            println("training on ${real.size} real rows (x$copies) + ${synthetic.size} simulated")
+            return PalmTrainer().also { it.train(rows, epochs = 30) { m -> println(m) } }.model()
+        }
+        if (test.isNotEmpty()) {
+            println("--- held-out recordings (${test.size} lines the new model never saw) ---")
+            report("current shipped model", test, shippedModel()::predict)
+            report("hand-written rules", test, PalmModel::heuristic)
+            report("new model", test, fit(train)::predict)
+        }
+        val model = fit(all)
+        assetPath.bufferedWriter().use { model.write(it) }
+        println("wrote ${assetPath.absolutePath} (trained on all ${all.size} lines)")
+    }
+
+    /** Scores the shipped model on recordings without training: PALM_EVAL=/path/to/folder */
+    @Test
+    fun evaluateOnRecordings() {
+        val dir = System.getenv("PALM_EVAL")
+        assumeTrue(dir != null)
+        val all = recordings(dir!!)
+        report("shipped model", all, shippedModel()::predict)
+        report("hand-written rules", all, PalmModel::heuristic)
     }
 
     @Test

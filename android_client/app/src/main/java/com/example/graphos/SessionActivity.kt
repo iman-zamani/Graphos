@@ -1,6 +1,7 @@
 package com.example.graphos
 
 import android.annotation.SuppressLint
+import android.content.Intent
 import android.app.ActivityManager
 import android.content.Context
 import android.graphics.Color
@@ -471,7 +472,15 @@ class SessionActivity : AppCompatActivity(), DrawingView.Listener {
             prefs.showTouches = it
             b.drawing.showTouches = it
         })
-        popup(b.settingsButton, box, toRight = false)
+        lateinit var window: PopupWindow
+        box.addView(MaterialButton(this, null, com.google.android.material.R.attr.borderlessButtonStyle).apply {
+            setText(R.string.record_touches)
+            setOnClickListener {
+                window.dismiss()
+                startActivity(Intent(this@SessionActivity, RecordTouchesActivity::class.java))
+            }
+        })
+        window = popup(b.settingsButton, box, toRight = false)
     }
 
     private fun showTouchpadSettings() {

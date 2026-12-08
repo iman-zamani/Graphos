@@ -31,6 +31,15 @@
     <string name="palm_rejection">Palm rejection</string>
     <string name="palm_rejection_detail">Ignore your resting hand and stray touches while you draw, also with a cheap rubber pen.</string>
     <string name="show_touches">Show how each touch is judged (for testing)</string>
+    <string name="record_touches">Record touches to improve palm rejection…</string>
+    <string name="record_hint">Trace the blue line with your pen, resting your hand as you normally would.</string>
+    <string name="record_retry">Again</string>
+    <string name="record_next">Next line</string>
+    <string name="record_share">Share</string>
+    <plurals name="record_count">
+        <item quantity="one">%d line saved</item>
+        <item quantity="other">%d lines saved</item>
+    </plurals>
     <string name="click_buttons">Left and right click buttons</string>
     <string name="click_buttons_detail">Tap to click and two-finger tap to right-click work either way.</string>
     <string name="gesture_zoom_in">Zoom in</string>

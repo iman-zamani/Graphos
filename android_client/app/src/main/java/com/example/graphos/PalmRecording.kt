@@ -48,6 +48,16 @@ class TouchSession(
     }
 
     companion object {
+        /** A file may hold several recordings, each starting with its "graphos-touches" line. */
+        fun readAll(input: BufferedReader): List<TouchSession> {
+            val chunks = ArrayList<StringBuilder>()
+            for (line in input.lineSequence()) {
+                if (line.startsWith("graphos-touches")) chunks.add(StringBuilder())
+                chunks.lastOrNull()?.append(line)?.append('\n')
+            }
+            return chunks.map { read(it.toString().reader().buffered()) }
+        }
+
         fun read(input: BufferedReader): TouchSession {
             var w = 0f
             var h = 0f

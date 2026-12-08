@@ -37,5 +37,25 @@
             android:screenOrientation="sensorLandscape"
             android:theme="@style/Theme.Graphos.Session"
             tools:ignore="DiscouragedApi,LockedOrientationActivity" />
+
+        <!-- records touches for training the palm model (beta) -->
+        <activity
+            android:name=".RecordTouchesActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
+            android:exported="false"
+            android:screenOrientation="sensorLandscape"
+            android:theme="@style/Theme.Graphos.Session"
+            tools:ignore="DiscouragedApi,LockedOrientationActivity" />
+
+        <!-- shares the recordings -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.files"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
     </application>
 </manifest>

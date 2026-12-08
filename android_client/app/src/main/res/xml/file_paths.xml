@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <external-files-path name="palm" path="palm/" />
+    <files-path name="palm_internal" path="palm/" />
+</paths>
